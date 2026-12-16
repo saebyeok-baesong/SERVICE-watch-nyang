@@ -13,6 +13,7 @@ import "../watch.css";
 
 const NAV = [
   { href: "/watch", label: "홈", match: (p: string) => p === "/watch" },
+  { href: "/watch/home2", label: "홈2", match: (p: string) => p === "/watch/home2" },
   { href: "/watch/logs", label: "로그", match: (p: string) => p.startsWith("/watch/logs") },
   { href: "/watch/reports", label: "보고서", match: (p: string) => p.startsWith("/watch/reports") },
   { href: "/watch/settings", label: "설정", match: (p: string) => p.startsWith("/watch/settings"), adminOnly: true },
@@ -38,6 +39,7 @@ export function usePublishReportStatus(value: ReportStatus, note?: string, step?
 // 메뉴 화면(홈·로그·보고서·설정)은 제목을 헤더 왼쪽에 둔다
 const HEADER_TITLES: Record<string, { title: string; sub: string }> = {
   "/watch": { title: "홈", sub: `${REPORT_DATE} (KST)` },
+  "/watch/home2": { title: "홈2", sub: `${REPORT_DATE} (KST) · 대시보드 구성안 시안` },
   "/watch/logs": { title: "로그", sub: "schema 1.0 · 시각은 KST 표시(저장은 UTC)" },
   "/watch/reports": { title: "보고서", sub: "승인된 보고서만 전달됩니다" },
   "/watch/settings": { title: "설정", sub: "관리자만 볼 수 있습니다. 바꾼 내용은 모두 기록에 남습니다" },

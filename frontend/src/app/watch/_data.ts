@@ -296,3 +296,8 @@ export const PEOPLE: Person[] = [
 // 화면 미리 보기 역할 → 그 역할로 로그인한 가상 사람
 export const PREVIEW_PERSON: Record<Role, number> = { security: 1, infra: 2, service: 3, admin: 4 };
 export const personById = (id: number) => PEOPLE.find((p) => p.id === id)!;
+
+// ── 홈2 (2026-12-16 대시보드 구성안 시안) ──────────────────────
+// 전일 값과 소요 시간은 화면 확인용 가상 값. 실제로는 사건의 감지·1보 발행 시각으로 계산한다
+export const HOME2_PREV = { issues: 1, avgDetectMin: 4, avgReportMin: 31 };
+export const HOME2_TODAY = { avgDetectMin: 2, avgReportMin: 26 };
