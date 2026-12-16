@@ -1,0 +1,27 @@
+# env
+.env
+*.env.local
+# 컨테이너 실행용 로컬 설정 (compose/backend.env.example 을 복사해 씁니다)
+compose/*.env
+
+# python
+__pycache__/
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# node
+node_modules/
+dist/
+
+# os / ide
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+# 로그·데이터 덤프 (실제 로그 원문을 올리지 않습니다)
+*.log
+audit_*.json
+tmp/
+output/
+library-read-*/

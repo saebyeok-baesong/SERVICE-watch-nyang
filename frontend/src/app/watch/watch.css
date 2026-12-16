@@ -1,0 +1,22 @@
+/* 밤냥이(노트북 쓴 검정 고양이) 색: 먹색 남색 · 노트북 남색 · 연보라 테두리 · 크림 */
+.wn-root {
+  --wn-ink: #0d0f2b;
+  --wn-navy: #2e3a6e;
+  --wn-peri: #5c6eb5;
+  --wn-cream: #f6eadd;
+  --wn-paper: #fbf6ef;
+  --wn-card: #ffffff;
+  --wn-line: #e6dccf;
+  --wn-muted: #6b6a7c;
+  /* 상태색은 로고 색과 구분되도록 따로 둔다 */
+  --wn-danger: #b4372f;
+  --wn-warn: #a8671a;
+  --wn-ok: #2f7a5b;
+  background: var(--wn-paper);
+  color: var(--wn-ink);
+  min-height: 100vh;
+}
+.wn-root :focus-visible {
+  outline: 2px solid var(--wn-peri);
+  outline-offset: 2px;
+}
