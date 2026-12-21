@@ -5,6 +5,7 @@ from sqlalchemy import engine_from_config, pool
 import app.audit.models
 import app.auth.models
 import app.codes.models
+import app.features.watch_reports.models
 import app.users.models  # noqa: F401
 from alembic import context
 from app.core.config import settings
