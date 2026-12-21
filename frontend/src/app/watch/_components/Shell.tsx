@@ -5,16 +5,17 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, useContext, useEffect, useState } from "react";
 
-import { useLogout } from "@/meerkit";
+import { useAuth, useLogout } from "@/meerkit";
 
 import { REPORTS, REPORT_DATE, ROLES, STATUS_COLOR, STATUS_LABEL, URGENT_DRAFT, docNo, type ReportStatus, type Role } from "../_data";
+import { useHomeCollectionOverview } from "../homeData";
+import { localReadOnlyPreview } from "./readAccess";
 
 import "../watch.css";
 
 const NAV = [
   { href: "/watch", label: "홈", match: (p: string) => p === "/watch" },
-  { href: "/watch/home2", label: "홈2", match: (p: string) => p === "/watch/home2" },
-  { href: "/watch/logs", label: "로그", match: (p: string) => p.startsWith("/watch/logs") },
+  { href: "/watch/logs", label: "로그", match: (p: string) => p === "/watch/logs" || p.startsWith("/watch/logs/") },
   { href: "/watch/reports", label: "보고서", match: (p: string) => p.startsWith("/watch/reports") },
   { href: "/watch/settings", label: "설정", match: (p: string) => p.startsWith("/watch/settings"), adminOnly: true },
 ];
@@ -38,9 +39,10 @@ export function usePublishReportStatus(value: ReportStatus, note?: string, step?
 
 // 메뉴 화면(홈·로그·보고서·설정)은 제목을 헤더 왼쪽에 둔다
 const HEADER_TITLES: Record<string, { title: string; sub: string }> = {
-  "/watch": { title: "홈", sub: `${REPORT_DATE} (KST)` },
+  "/watch/home1-1": { title: "홈1-1", sub: "로컬 가상 데이터" },
   "/watch/home2": { title: "홈2", sub: `${REPORT_DATE} (KST) · 대시보드 구성안 시안` },
-  "/watch/logs": { title: "로그", sub: "schema 1.0 · 시각은 KST 표시(저장은 UTC)" },
+  "/watch/home3": { title: "홈3", sub: "로컬 가상 데이터 · 대시보드 구성안" },
+  "/watch/logs": { title: "로그", sub: "로컬 로그 · 시각은 한국 시간으로 표시" },
   "/watch/reports": { title: "보고서", sub: "승인된 보고서만 전달됩니다" },
   "/watch/settings": { title: "설정", sub: "관리자만 볼 수 있습니다. 바꾼 내용은 모두 기록에 남습니다" },
 };
@@ -50,6 +52,7 @@ const KIND_NAME: Record<string, string> = { 일일: "일일 종합 보고서", �
 
 
 function reportHeader(pathname: string): { title: string; sub: string; status: ReportStatus | null; step?: number; doc?: { id: string; version: number; rest: string } } | null {
+  if (pathname.startsWith("/watch/reports/local/")) return { title: "보고서 상세 조회", sub: "로컬 DB", status: null };
   const m = pathname.match(/^\/watch\/reports\/([^/]+)(\/read)?$/);
   if (!m) return null;
   const row = REPORTS.find((r) => r.report_id === decodeURIComponent(m[1]));
@@ -58,14 +61,18 @@ function reportHeader(pathname: string): { title: string; sub: string; status: R
   return { title: `${KIND_NAME[row.kind] ?? "보고서"} 상세 조회`, sub: `${docNo(row.report_id, row.version)} · ${row.period}${stage}`, status: row.status, step: row.step, doc: { id: row.report_id, version: row.version, rest: ` · ${row.period}${stage}` } };
 }
 
-function HeaderBar() {
-  const { role } = useRole();
+function HeaderBar({ name }: { name?: string }) {
   const router = useRouter();
   const pathname = usePathname();
   const logout = useLogout();
-  const label = ROLES.find((r) => r.v === role)!.l;
   const { status: published } = useContext(StatusCtx);
-  const head: { title: string; sub: string; status?: ReportStatus | null; step?: number; doc?: { id: string; version: number; rest: string } } | null = HEADER_TITLES[pathname] ?? reportHeader(pathname);
+  const collection = useHomeCollectionOverview(pathname === "/watch");
+  const basisDay = collection.data?.basis_date;
+  const basisLabel = basisDay ? `집계 기준일 ${basisDay} (KST)` : collection.isPending
+    ? "집계 기준일 확인 중" : collection.isError ? "집계 기준일 확인 실패" : "조회 완료된 데이터 없음";
+  const head: { title: string; sub: string; status?: ReportStatus | null; step?: number; doc?: { id: string; version: number; rest: string } } | null = pathname === "/watch"
+    ? { title: "홈", sub: basisLabel }
+    : HEADER_TITLES[pathname] ?? reportHeader(pathname);
   // 상세 화면이 알려 준 현재 상태(승인·반려 직후)가 있으면 그것을, 없으면 목록의 상태를 쓴다
   const mine = published?.path === pathname ? published : null;
   const status = mine ? mine.value : (head?.status ?? null);
@@ -85,8 +92,9 @@ function HeaderBar() {
         </div>
       ) : null}
       <div className="ml-auto flex shrink-0 items-center gap-3 whitespace-nowrap">
-        <span className="hidden text-xs text-(--wn-muted) xl:inline">가상 데이터 · 백엔드 미연결</span>
-        <span className="font-medium" aria-label="로그인한 사용자">{label}</span>
+        {localReadOnlyPreview ? <span className="text-xs text-(--wn-muted)">로컬 테스트 · 조회 전용</span> : name ? <>
+        {pathname !== "/watch" ? <span className="hidden text-xs text-(--wn-muted) xl:inline">{pathname === "/watch/home3" ? "가상 데이터 · 로컬 DB 기반" : "가상 데이터 · 백엔드 미연결"}</span> : null}
+        <span className="font-medium" aria-label="로그인한 사용자">{name}</span>
         <button
           type="button"
           disabled={logout.isPending}
@@ -95,6 +103,7 @@ function HeaderBar() {
         >
           로그아웃
         </button>
+        </> : null}
       </div>
     </div>
   );
@@ -102,22 +111,24 @@ function HeaderBar() {
 
 export function Shell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const { user, isAuthenticated, isAdmin } = useAuth();
   const [role, setRole] = useState<Role>("security");
   const [status, setStatus] = useState<PubStatus | null>(null);
+  const showSettings = localReadOnlyPreview ? role === "admin" : isAuthenticated && isAdmin;
   return (
     <RoleCtx.Provider value={{ role, setRole }}>
     <StatusCtx.Provider value={{ status, setStatus }}>
     <div className="wn-root md:flex">
       <aside className="bg-(--wn-ink) text-(--wn-cream) md:sticky md:top-0 md:flex md:h-screen md:w-56 md:shrink-0 md:flex-col">
-        <div className="flex items-center gap-3 px-4 py-4 md:flex-col md:items-start md:gap-2 md:py-6">
-          <Image src="/watch/bamnyangi.png" alt="밤냥이" width={72} height={51} priority className="h-auto w-14 md:w-20" />
-          <div>
+        <div className="flex flex-col items-center px-4 py-4 text-center md:py-6">
+          <div className="flex items-center gap-3">
+            <Image src="/watch/bamnyangi.png" alt="밤냥이" width={72} height={51} priority className="h-auto w-14 md:w-20" />
             <p className="text-lg font-bold leading-none">와치냥</p>
-            <p className="mt-1 text-xs text-(--wn-peri)">밤새 지켜보고, 아침에 보고서 한 장</p>
           </div>
+          <p className="mt-1 text-xs text-(--wn-peri)">밤새 지켜보고, 아침에 보고서 한 장</p>
         </div>
-        <nav aria-label="주 메뉴" className="flex gap-1 px-3 pb-3 md:flex-col md:pb-0">
-          {NAV.filter((n) => !("adminOnly" in n && n.adminOnly) || role === "admin").map((n) => {
+        <nav aria-label="주 메뉴" className="flex flex-wrap gap-1 px-3 pb-3 md:flex-col md:flex-nowrap md:pb-0">
+          {NAV.filter((n) => !("adminOnly" in n && n.adminOnly) || showSettings).map((n) => {
             const active = n.match(pathname);
             return (
               <Link
@@ -134,12 +145,12 @@ export function Shell({ children }: { children: React.ReactNode }) {
           })}
         </nav>
         <div className="hidden px-4 py-6 text-xs text-(--wn-cream)/60 md:mt-auto md:block">
-          <p>역할: {ROLES.find((r) => r.v === role)!.l}</p>
+          {localReadOnlyPreview ? <p>역할: {ROLES.find((r) => r.v === role)!.l}</p> : null}
           <p className="mt-1">가상 데이터</p>
         </div>
       </aside>
       <main className="min-w-0 flex-1 px-4 py-6 md:px-8">
-        <HeaderBar />
+        <HeaderBar name={isAuthenticated ? user?.name : undefined} />
         {children}
       </main>
     </div>
@@ -158,7 +169,7 @@ export function PageTitle({ title, sub }: { title: string; sub?: string }) {
 }
 
 export function Card({ children, className = "" }: { children: React.ReactNode; className?: string }) {
-  return <section className={`rounded-md border border-(--wn-line) bg-(--wn-card) p-4 ${className}`}>{children}</section>;
+  return <section className={`wn-card-surface border border-(--wn-line) bg-(--wn-card) p-4 ${className}`}>{children}</section>;
 }
 
 const TEXT: Record<string, string> = { danger: "text-(--wn-danger)", warn: "text-(--wn-warn)", ok: "text-(--wn-ok)", info: "text-(--wn-navy)", mute: "text-(--wn-muted)" };
