@@ -1,177 +1,379 @@
 "use client";
 
+import { useQuery } from "@tanstack/react-query";
+import { isAxiosError } from "axios";
 import Link from "next/link";
-import { useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 
-import { Card, Pill, useRole } from "./_components/Shell";
-import {
-  AREA_SUMMARY, COLLECTION, HOURLY, INCIDENTS, METRICS, REPORTS, REPORT_DATE, ROLES, ROLE_AREA, SEVERITY_LABEL, STAGES, TASKS, docNo, kst, stageOf,
-  type Area, type Role,
-} from "./_data";
+import { useAuthDialog } from "@/meerkit";
+import { IncidentColumns } from "./_components/IncidentColumns";
+import { PreviewBar } from "./_components/PreviewBar";
+import { localReadOnlyPreview, readWatch, useWatchReadAccess } from "./_components/readAccess";
+import { useRole } from "./_components/Shell";
+import { ROLES, ROLE_AREA, docNo, type Role } from "./_data";
+import { isHomeDatabaseUnavailable, useHomeCollectionOverview, type HomeIncident, type HomeIncidents, type HomeMetricComparison, type MetricValue } from "./homeData";
+import { groupHomeReports, HomeReportProgress, homeReportHref, homeReportStatus, homeReportTitle, type HomeReport } from "./HomeReports";
 
-const sevTone = (s: string) => (s === "P1" || s === "P2" ? "danger" : s === "P3" ? "warn" : "mute");
+const COLLECTION_TARGETS = [
+  { key: "infrastructure", name: "인프라 로그" },
+  { key: "security", name: "보안 로그" },
+  { key: "security_incident", name: "보안 사건" },
+] as const;
+const COLLECTION_STATUS = {
+  complete: { label: "조회 완료", tone: "text-(--wn-ok)", border: "border-[#c8dfd2] bg-[#eaf5ef]" },
+  check: { label: "확인 필요", tone: "text-[#885321]", border: "border-[#ead7be] bg-[#fcf1e3]" },
+  failed: { label: "조회 실패", tone: "text-(--wn-danger)", border: "border-[#eac5be] bg-[#fff1ef]" },
+  pending: { label: "상태 확인 중", tone: "text-(--wn-muted)", border: "border-(--wn-line) bg-(--wn-paper)" },
+  scheduled: { label: "조회 예정", tone: "text-(--wn-muted)", border: "border-(--wn-line) bg-(--wn-paper)" },
+  waiting: { label: "조회 대기", tone: "text-(--wn-muted)", border: "border-(--wn-line) bg-(--wn-paper)" },
+  running: { label: "조회 중", tone: "text-(--wn-navy)", border: "border-(--wn-line) bg-(--wn-paper)" },
+} as const;
+const receivedKst = new Intl.DateTimeFormat("ko-KR", {
+  timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
+
+const INCIDENT_AREA = { security: "보안", infrastructure: "인프라" } as const;
+const INCIDENT_STATUS = { investigating: "조사 중", mitigating: "조치 중", resolved: "복구 완료", closed: "종결" } as const;
+const INCIDENT_SEVERITY: Record<string, string> = { critical: "심각", high: "높음", medium: "보통", low: "낮음" };
+const HOME_METRICS = [
+  { key: "request_count", name: "전체 요청 수", unit: "건" },
+  { key: "http_5xx_rate", name: "서버 오류율 (5xx)", unit: "%" },
+  { key: "login_failure_count", name: "로그인 실패", unit: "건", security: true },
+] as const;
+
+function metricText(value: MetricValue | undefined, unit: "건" | "%") {
+  if (value == null) return null;
+  const number = Number(value);
+  if (!Number.isFinite(number)) return null;
+  const precision = unit === "%" ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : undefined;
+  return number.toLocaleString("ko-KR", precision) + unit;
+}
+
+const outlineButton = "rounded border border-(--wn-line) bg-white px-3 py-1 text-xs text-(--wn-navy) hover:bg-(--wn-paper)";
+const textLink = "text-(--wn-navy) underline underline-offset-2";
+const summaryItem = "min-w-0 px-4 py-3";
+const summaryLabel = "mb-1 text-xs text-(--wn-muted)";
 
 export function HomeView() {
-  const { role, setRole } = useRole();
-  const [tab, setTab] = useState<Area | "전체">(ROLE_AREA[role]);
-  const pick = (r: Role) => {
-    setRole(r);
-    setTab(ROLE_AREA[r]);
-  };
+  const { role: previewRole, setRole } = useRole();
+  const access = useWatchReadAccess();
+  const openAuth = useAuthDialog(state => state.openDialog);
+  const reportPreviewRole = localReadOnlyPreview ? previewRole : undefined;
+  const collection = useHomeCollectionOverview();
+  const basisDay = collection.data?.basis_date ?? null;
+  const basisMessage = collection.isPending ? "집계 기준일 확인 중"
+    : collection.isError ? "집계 기준일을 확인하지 못했습니다." : "조회 완료된 데이터가 없습니다.";
+  const reports = useQuery({
+    queryKey: ["watch", "home3", "reports", access.scope, reportPreviewRole, basisDay],
+    queryFn: ({ signal }) => readWatch<{ reports: HomeReport[]; daily_missing: boolean | null }>("/home3/reports", {
+      signal,
+      params: { preview_role: reportPreviewRole, daily_date: basisDay ?? undefined },
+    }),
+    enabled: access.canRead,
+    retry: false,
+    refetchInterval: 30_000,
+  });
+  const metrics = useQuery({
+    queryKey: ["watch", "home3", "metrics", basisDay],
+    queryFn: async ({ signal }) => {
+      const result = await readWatch<HomeMetricComparison>("/home3", {
+        signal,
+        params: { metrics_date: basisDay },
+      });
+      if (!Array.isArray(result.metrics) || !Array.isArray(result.previous_metrics)) {
+        throw new Error("운영 지표 비교 결과가 없습니다.");
+      }
+      return result;
+    },
+    enabled: basisDay !== null,
+    retry: false,
+    refetchInterval: query => isHomeDatabaseUnavailable(query.state.error) ? 30_000 : false,
+  });
+  const incidents = useQuery({
+    queryKey: ["watch", "home3", "incidents", basisDay, access.scope],
+    queryFn: async ({ signal }) => {
+      const result = await readWatch<HomeIncidents>("/home3", {
+        signal,
+        params: { incidents_date: basisDay },
+      });
+      if (!Array.isArray(result.open_incidents) || !Array.isArray(result.completed_incidents)) {
+        throw new Error("사건 조회 결과가 없습니다.");
+      }
+      return result;
+    },
+    enabled: access.canRead && basisDay !== null,
+    retry: false,
+    refetchInterval: 30_000,
+  });
+  const [casesOpen, setCasesOpen] = useState(false);
+  const [collectionOpen, setCollectionOpen] = useState(false);
+  const collectionDetails = useRef<HTMLDetailsElement>(null);
+  const collectionDisconnected = isHomeDatabaseUnavailable(collection.error);
+  const metricsDisconnected = isHomeDatabaseUnavailable(metrics.error);
+  const incidentsDisconnected = access.canRead && isHomeDatabaseUnavailable(incidents.error);
+  const reportsDisconnected = access.canRead && isHomeDatabaseUnavailable(reports.error);
+  const disconnectedQueries = [
+    ...(collectionDisconnected ? [collection] : []),
+    ...(metricsDisconnected ? [metrics] : []),
+    ...(incidentsDisconnected ? [incidents] : []),
+    ...(reportsDisconnected ? [reports] : []),
+  ];
+  const collectionData = collection.isSuccess ? collection.data.collections : [];
+  const collectionState = collection.isError ? "failed" : collection.data?.status ?? "pending";
+  const metricsData = metrics.isSuccess ? metrics.data : undefined;
+  const collectionRows = COLLECTION_TARGETS.map(target => {
+    const result = collectionData.find(row => row.target === target.key);
+    const status = result?.status ?? collectionState;
+    return { ...target, result, status } as const;
+  });
+  const collectionStatus = COLLECTION_STATUS[collectionState];
 
-  const daily = REPORTS.find((r) => r.kind === "일일" && r.period === REPORT_DATE);
-  const activeUrgent = INCIDENTS.filter((i) => i.status === "처리 중").length;
-  const isAdmin = role === "admin";
-  const own = ROLE_AREA[role];
-  // B안: 담당자는 내 영역만 상세, 다른 영역은 한 줄 요약. 관리자는 전체 상세
-  // (실제 서비스에서는 서버가 같은 범위로만 응답해야 한다. 화면에서 숨기는 것만으로는 막은 것이 아님)
-  const issues = INCIDENTS.filter((i) => (isAdmin ? tab === "전체" || i.area === tab : i.area === own));
-  const otherAreas = AREA_SUMMARY.filter((a) => a.area !== own);
-  const metrics = METRICS.filter((m) => isAdmin || role === "security" || (m.key !== "loginFail" && m.key !== "blocked"));
-  const max = Math.max(...HOURLY.map((h) => h.requests));
-  const todayReports = REPORTS.filter((r) => r.period === REPORT_DATE || r.status === "반려됨");
+  let role: Role | null = null;
+  if (localReadOnlyPreview) role = previewRole;
+  else if (access.isAdmin) role = "admin";
+  else if (access.user?.roles.some(({ name }) => name === "WATCH_SECURITY")) role = "security";
+  else if (access.user?.roles.some(({ name }) => name === "WATCH_INFRA")) role = "infra";
+  const area = localReadOnlyPreview ? ROLE_AREA[previewRole] : "전체";
+  const incidentData = access.canRead && incidents.isSuccess ? incidents.data : undefined;
+  function visibleIncident(incident: HomeIncident) {
+    return area === "전체" || INCIDENT_AREA[incident.domain] === area;
+  }
+  const openIncidents = incidentData?.open_incidents.filter(visibleIncident) ?? [];
+  const completedIncidents = incidentData?.completed_incidents.filter(visibleIncident) ?? [];
+
+  const incidentForbidden = isAxiosError(incidents.error) && incidents.error.response?.status === 403;
+  const incidentMessage = access.isLoading ? "로그인 상태 확인 중"
+    : access.needsLogin ? "로그인 후 사건을 조회할 수 있습니다."
+      : !access.canRead ? "계정 정보를 확인하지 못했습니다."
+        : !basisDay ? basisMessage
+          : incidents.isPending ? "사건 조회 중"
+            : incidentForbidden ? "사건을 조회할 권한이 없습니다." : "사건을 불러오지 못했습니다.";
+
+  let reportMessage: string | null = null;
+  let reportNotice: ReactNode = null;
+  if (access.isLoading) reportMessage = "로그인 상태 확인 중";
+  else if (access.needsLogin) {
+    reportMessage = "로그인 후 조회할 수 있습니다.";
+    reportNotice = <button type="button" className={outlineButton} onClick={() => openAuth("login")}>로그인</button>;
+  } else if (!access.canRead) reportMessage = "계정 정보를 확인하지 못했습니다.";
+  else if (reports.isError) {
+    reportMessage = "보고서를 불러오지 못했습니다.";
+    if (!reportsDisconnected) {
+      reportNotice = <button type="button" className={outlineButton} onClick={() => { void reports.refetch(); }}>다시 불러오기</button>;
+    }
+  } else if (reports.isPending) reportMessage = "보고서 조회 중";
+
+  const visibleReports = reportMessage ? [] : reports.data?.reports ?? [];
+  const { current, earlier } = groupHomeReports(visibleReports, basisDay);
+  const daily = current.find(report => report.kind === "daily");
+  const dailyStatus = daily ? homeReportStatus(daily) : reportMessage ?? (!basisDay ? basisMessage
+    : reports.data?.daily_missing === true ? "보고서 작성 전" : "조회 가능한 일일 보고서가 없습니다.");
+  const tasks = visibleReports
+    .filter(report => report.my_task === "approve" || report.my_task === "revise")
+    .sort((a, b) => Number(b.my_task === "approve") - Number(a.my_task === "approve"));
+  const urgentApprovals = tasks.filter(report =>
+    report.kind === "incident" && report.status === "approval_pending" && report.my_task === "approve"
+  );
 
   return (
     <>
-      <div className="mb-4 flex flex-wrap items-center gap-2 text-xs text-(--wn-muted)">
-        <span>미리 보기 역할</span>
-        {ROLES.map((r) => (
-          <button key={r.v} type="button" aria-pressed={role === r.v} onClick={() => pick(r.v)} className={`rounded border px-3 py-1 ${role === r.v ? "border-(--wn-navy) bg-(--wn-navy) text-(--wn-cream)" : "border-(--wn-line) bg-white text-(--wn-ink)"}`}>
-            {r.l}
-          </button>
-        ))}
-        <span>(실제로는 로그인 역할 기준)</span>
-      </div>
-
-      {/* 1행: 영역별 요약 | 공통 카드 | 내가 할 일 */}
-      <div className="mb-4 grid gap-4 lg:grid-cols-3">
-        <Card>
-          <h2 className="mb-2 text-base font-semibold">영역별 어제 요약</h2>
-          <ul className="space-y-2">
-            {AREA_SUMMARY.map((a) => {
-              const detail = isAdmin || a.area === own;
-              return (
-                <li key={a.area} className={`rounded border border-(--wn-line) p-2.5 ${own === a.area ? "ring-2 ring-(--wn-peri)" : ""}`}>
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-sm font-semibold">{a.area}</h3>
-                    {a.worst ? <Pill tone={sevTone(a.worst)}>최고 {SEVERITY_LABEL[a.worst]}</Pill> : <Pill tone="ok">이슈 없음</Pill>}
-                  </div>
-                  {detail ? (
-                    <dl className="mt-1.5 space-y-1 text-sm">
-                      {a.lines.map((l) => (
-                        <div key={l.label} className="flex justify-between"><dt className="text-(--wn-muted)">{l.label}</dt><dd className="tabular-nums">{l.value}</dd></div>
-                      ))}
-                    </dl>
-                  ) : (
-                    <p className="mt-1.5 text-sm">이슈 {a.open + a.done}건 <span className="text-xs text-(--wn-muted)">(처리 중 {a.open} · 완료 {a.done})</span></p>
-                  )}
-                  <p className="mt-1.5 text-xs text-(--wn-muted)">{detail ? `처리 중 ${a.open}건 · 완료 ${a.done}건` : "상세는 해당 영역 담당자와 관리자만 볼 수 있어요"}</p>
-                </li>
-              );
-            })}
-          </ul>
-        </Card>
-
-        <Card>
-          <h2 className="mb-2 text-base font-semibold">오늘 현황</h2>
-          <ul className="space-y-2">
-            <li className="rounded border border-(--wn-line) p-2.5"><p className="text-xs text-(--wn-muted)">오늘 일일 종합 보고서 발행</p><p className="mt-1 text-sm font-semibold">{daily ? `${daily.report_id} · ${daily.status}` : "해당 없음"}</p><p className="text-xs text-(--wn-muted)">기준 08:30 KST(운영)</p></li>
-            <li className="rounded border border-(--wn-line) p-2.5"><p className="text-xs text-(--wn-muted)">수집 상태</p><p className="mt-1"><Pill tone={COLLECTION.state === "수집 완료" ? "ok" : "warn"}>{COLLECTION.state}</Pill></p><p className="mt-1 text-xs text-(--wn-muted)">서비스·인프라·보안 마지막 수신 {kst(COLLECTION.areas[0].last, false)} KST</p></li>
-            <li className="rounded border border-(--wn-line) p-2.5"><p className="text-xs text-(--wn-muted)">진행 중인 긴급 장애</p><p className="mt-1 text-2xl font-bold tabular-nums">{activeUrgent}<span className="ml-1 text-sm font-medium text-(--wn-muted)">건</span></p><p className="text-xs text-(--wn-muted)">완료 {INCIDENTS.length - activeUrgent}건 (자동 조치 포함)</p></li>
-          </ul>
-        </Card>
-
-        <Card>
-          <h2 className="mb-2 text-base font-semibold">내가 할 일 <span className="text-xs font-normal text-(--wn-muted)">({ROLES.find((r) => r.v === role)!.l})</span></h2>
-          <ul className="space-y-2">
-            {TASKS[role].map((t) => (
-              <li key={t.text} className="flex items-start justify-between gap-2 rounded border border-(--wn-line) p-2.5 text-sm">
-                <Link href={t.href} className="font-medium text-(--wn-navy) underline-offset-2 hover:underline">{t.text}</Link>
-                <Pill tone={t.tag === "반려됨" ? "danger" : "info"}>{t.tag}</Pill>
+      {localReadOnlyPreview ? (
+        <PreviewBar label="역할 미리보기">
+          {ROLES.map(r => (
+            <button key={r.v} type="button" aria-pressed={role === r.v} onClick={() => setRole(r.v)}
+              className={`rounded border px-3 py-1 ${role === r.v ? "border-(--wn-navy) bg-(--wn-navy) text-white" : "border-(--wn-line) bg-white text-(--wn-ink)"}`}>
+              {r.l}
+            </button>
+          ))}
+        </PreviewBar>
+      ) : null}
+      {disconnectedQueries.length > 0 ? (
+        <div className="wn-card-surface mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 border border-[#eac5be] bg-[#fff7f4] px-3 py-2 text-sm">
+          <span role="alert" className="font-semibold text-(--wn-danger)">DB 연결 실패</span>
+          <button type="button" className={outlineButton} disabled={disconnectedQueries.some(query => query.isFetching)}
+            onClick={() => { void Promise.all(disconnectedQueries.map(query => query.refetch())); }}>다시 연결</button>
+        </div>
+      ) : null}
+      {urgentApprovals.length > 0 ? (
+        <section aria-label="긴급 보고서 승인 알림" className="mb-4 wn-card-surface border border-[#eac5be] bg-[#fff7f4]">
+          <ul className="divide-y divide-[#eac5be]">
+            {urgentApprovals.map(report => (
+              <li key={report.report_no}>
+                <Link
+                  href={homeReportHref(report)} target="_blank" rel="noopener"
+                  className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 px-3 py-2 text-sm text-(--wn-danger) hover:bg-[#fff1ef]"
+                >
+                  <span className="font-semibold underline underline-offset-2">{homeReportTitle(report)}</span>
+                  <span className="text-xs font-semibold">{homeReportStatus(report)}</span>
+                </Link>
               </li>
             ))}
           </ul>
-        </Card>
-      </div>
+        </section>
+      ) : null}
 
-      {/* 2행: 보고서 진행 | 최근 이슈 */}
-      <div className="mb-4 grid gap-4 lg:grid-cols-2">
-        <Card>
-          <h2 className="mb-1 text-base font-semibold">보고서 진행 상태</h2>
-          <p className="mb-3 text-xs text-(--wn-muted)">반려되면 판을 올려 다시 작성</p>
-          <ul className="space-y-3">
-            {todayReports.map((r) => {
-              const cur = stageOf(r.status);
-              return (
-                <li key={r.report_id}>
-                  <div className="flex flex-wrap items-center justify-between gap-1">
-                    <Link href={`/watch/reports/${r.report_id}`} className="text-sm font-medium text-(--wn-navy) underline-offset-2 hover:underline">{r.title}</Link>
-                    <span className="text-xs text-(--wn-muted)">{docNo(r.report_id, r.version)}</span>
-                  </div>
-                  <ol className="mt-1.5 flex gap-1" aria-label={`${r.title} 진행 단계`}>
-                    {STAGES.map((s, i) => (
-                      <li key={s} aria-current={i === cur ? "step" : undefined} className={`flex-1 rounded px-1 py-1 text-center text-[11px] ${cur === -1 ? "bg-(--wn-ink)/8 text-(--wn-muted)" : i < cur ? "bg-(--wn-peri)/30 text-(--wn-navy)" : i === cur ? "bg-(--wn-navy) font-medium text-(--wn-cream)" : "bg-(--wn-ink)/8 text-(--wn-muted)"}`}>
-                        {s}
-                      </li>
+      <dl aria-label="오늘 현황" className="mb-4 grid divide-y divide-(--wn-line) wn-card-surface border border-(--wn-line) bg-white lg:grid-cols-3 lg:divide-x lg:divide-y-0">
+        <div className={summaryItem}>
+          <dt className={summaryLabel}>보고서 데이터 수집 현황</dt>
+          <dd>
+            <button type="button" aria-expanded={collectionOpen} aria-controls="home-collection-details"
+              onClick={() => { const details = collectionDetails.current; if (details) details.open = !details.open; }}
+              className={`rounded border px-2 py-0.5 text-xs font-semibold ${collectionStatus.border} ${collectionStatus.tone}`}>
+              {collectionStatus.label} <span aria-hidden>{collectionOpen ? "▴" : "▾"}</span>
+            </button>
+          </dd>
+          <dd className="mt-1.5 text-xs text-(--wn-muted)">
+            <span className="inline-block whitespace-nowrap">
+              <strong className="text-(--wn-ink)">조회 대상</strong>{" "}
+              {collection.data?.target_date ? `${collection.data.target_date} 00:00~23:59` : collection.isError ? "확인 실패" : "확인 중"}
+            </span>{" · "}
+            <span className="inline-block whitespace-nowrap">매일 오전 8:30 조회 (KST)</span>
+          </dd>
+          <dd className="mt-1 text-xs text-(--wn-muted)">
+            <details ref={collectionDetails} id="home-collection-details" onToggle={event => setCollectionOpen(event.currentTarget.open)}>
+              <summary className="cursor-pointer text-(--wn-navy)">대상별 조회 결과</summary>
+              <div className="overflow-x-auto">
+                <table aria-label="대상별 조회 결과" className="mt-1 w-full whitespace-nowrap">
+                  <thead className="border-b border-(--wn-line) text-left">
+                    <tr><th scope="col" className="py-1 font-normal">대상</th><th scope="col" className="pl-1 font-normal">조회 상태</th><th scope="col" className="pl-1 text-right font-normal">조회 건수</th><th scope="col" className="pl-1 text-right font-normal">마지막 수신 (KST)</th></tr>
+                  </thead>
+                  <tbody className="divide-y divide-(--wn-line)">
+                    {collectionRows.map(({ key, name, status, result }) => (
+                      <tr key={key}>
+                        <th scope="row" className="py-1 text-left font-normal text-(--wn-ink)">{name}</th>
+                        <td className={`pl-1 ${COLLECTION_STATUS[status].tone}`}>{COLLECTION_STATUS[status].label}</td>
+                        <td className="pl-1 text-right tabular-nums">{result?.count == null ? "—" : `${result.count.toLocaleString("ko-KR")}건`}</td>
+                        <td className="pl-1 text-right tabular-nums">{result?.last_received_at ? receivedKst.format(new Date(result.last_received_at)) : "—"}</td>
+                      </tr>
                     ))}
-                  </ol>
-                  {cur === -1 ? <p className="mt-1 text-xs text-(--wn-danger)">반려됨 — 다시 작성 필요</p> : null}
-                </li>
-              );
-            })}
-          </ul>
-        </Card>
+                  </tbody>
+                </table>
+              </div>
+              {collection.isError && !collectionDisconnected ? (
+                <button type="button" className={`mt-2 ${outlineButton}`} onClick={() => { void collection.refetch(); }}>
+                  다시 불러오기
+                </button>
+              ) : null}
+            </details>
+          </dd>
+        </div>
 
-        <Card>
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-base font-semibold">최근 이슈</h2>
-            {isAdmin ? (
-            <div role="tablist" aria-label="영역" className="flex gap-1">
-              {(["전체", "보안", "인프라", "서비스"] as const).map((t) => (
-                <button key={t} role="tab" type="button" aria-selected={tab === t} onClick={() => setTab(t)} className={`rounded border px-3 py-1 text-xs ${tab === t ? "border-(--wn-navy) bg-(--wn-navy) text-(--wn-cream)" : "border-(--wn-line) bg-white"}`}>{t}</button>
-              ))}
-            </div>
-            ) : <span className="text-xs text-(--wn-muted)">{own} 영역</span>}
-          </div>
-          {issues.length === 0 ? <p className="py-6 text-center text-sm text-(--wn-muted)">이 영역의 이슈는 없습니다.</p> : (
-            <ul className="space-y-2">
-              {issues.map((i) => (
-                <li key={i.incident_id} className="rounded border border-(--wn-line) p-3">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Pill tone={sevTone(i.severity)}>{SEVERITY_LABEL[i.severity]}</Pill>
-                    <Pill tone={i.status === "완료" ? "ok" : "info"}>{i.status}</Pill>
-                    <Pill tone="mute">{i.area}</Pill>
-                    {i.auto_action ? <Pill tone="mute">자동 조치</Pill> : null}
+        <div className={summaryItem}>
+          <dt className={summaryLabel}>진행 중인 사건</dt>
+          {incidentData ? (
+            <>
+              <dd>
+                <button type="button" aria-expanded={casesOpen} aria-controls="home-incident-list" aria-label={"진행 중인 사건 " + openIncidents.length + "건"}
+                  onClick={() => setCasesOpen(open => !open)} className={"font-semibold tabular-nums " + textLink}>
+                  {openIncidents.length}건 <span aria-hidden>{casesOpen ? "▴" : "▾"}</span>
+                </button>
+              </dd>
+              <dd className="mt-1 text-xs text-(--wn-muted)">기준일 완료 {completedIncidents.length}건</dd>
+            </>
+          ) : (
+            <dd className="flex flex-wrap items-center gap-2 text-xs text-(--wn-muted)">
+              <span role="status">{incidentMessage}</span>
+              {incidents.isError && !incidentForbidden && !incidentsDisconnected ? (
+                <button type="button" className={outlineButton} onClick={() => { void incidents.refetch(); }}>다시 불러오기</button>
+              ) : null}
+            </dd>
+          )}
+        </div>
+
+        <div className={summaryItem}>
+          <dt className={summaryLabel}>일일 종합 보고서</dt>
+          <dd className="text-sm font-semibold">{dailyStatus}</dd>
+          {daily ? (
+            <dd className="mt-1 text-xs break-all">
+              <Link href={homeReportHref(daily)} target="_blank" rel="noopener" className={textLink}>{docNo(daily.report_no, daily.revision_no)}</Link>
+            </dd>
+          ) : null}
+        </div>
+      </dl>
+
+      <section id="home-incident-list" aria-labelledby="home-incident-title" hidden={!incidentData || !casesOpen} className="mb-4 wn-card-surface border border-(--wn-line) bg-white p-4">
+        <h2 id="home-incident-title" className="mb-2 text-base font-semibold">사건 목록</h2>
+        <IncidentColumns
+          openBasis="기준일 이전 사건 포함"
+          incidents={[...openIncidents, ...completedIncidents].map(incident => ({
+            id: incident.incident_id,
+            title: incident.title,
+            detectedAt: incident.detected_at,
+            area: INCIDENT_AREA[incident.domain],
+            status: INCIDENT_STATUS[incident.status],
+            completed: incident.status === "resolved" || incident.status === "closed",
+            meta: [
+              incident.severity ? INCIDENT_SEVERITY[incident.severity] ?? incident.severity : null,
+              !incident.earlier || incident.status === "resolved" || incident.status === "closed" ? null : "기준일 이전",
+            ].filter(Boolean).join(" · "),
+          }))}
+        />
+      </section>
+
+      <HomeReportProgress current={current} earlier={earlier} basisDay={basisDay} notice={reportMessage ? (
+        <div className="flex flex-wrap items-center gap-2 py-2 text-sm text-(--wn-muted)">
+          <p role="status">{reportMessage}</p>
+          {reportNotice}
+        </div>
+      ) : null} />
+
+      <div className="grid divide-y divide-(--wn-line) wn-card-surface border border-(--wn-line) bg-white lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)] lg:divide-x lg:divide-y-0">
+        <section aria-labelledby="home-metrics-title" className={summaryItem}>
+          <h2 id="home-metrics-title" className="mb-2 text-base font-semibold">운영 지표</h2>
+          {metricsData ? (
+            <dl className="flex flex-wrap gap-x-4 gap-y-2">
+              {HOME_METRICS.filter(metric => !("security" in metric) || role === "admin" || role === "security").map(metric => {
+                const currentMetric = metricsData.metrics.find(row => row.metric_name === metric.key && row.status === "available");
+                const previousMetric = metricsData.previous_metrics.find(row => row.metric_name === metric.key && row.status === "available");
+                const value = metricText(currentMetric?.value, metric.unit);
+                const previous = metricText(previousMetric?.value, metric.unit);
+                const errors = metric.key === "http_5xx_rate" ? metricText(currentMetric?.numerator, "건") : null;
+                const requests = metric.key === "http_5xx_rate" ? metricText(currentMetric?.denominator, "건") : null;
+                return (
+                  <div key={metric.key} className="min-w-27 flex-1">
+                    <dt className="text-xs text-(--wn-muted)">{metric.name}</dt>
+                    <dd className="mt-0.5 flex flex-wrap items-baseline gap-x-2 text-lg font-bold tabular-nums">
+                      {value ?? "—"} <span className="text-xs font-normal text-(--wn-muted)">(전날 {previous ?? "집계 없음"})</span>
+                    </dd>
+                    {errors && requests ? <dd className="text-xs text-(--wn-muted)">{errors} / {requests}</dd> : null}
                   </div>
-                  <p className="mt-1.5 text-sm font-medium">{i.title}</p>
-                  <p className="text-xs text-(--wn-muted)">{i.incident_id} · 담당 {i.owner} · <Link href={`/watch/logs?incident=${i.incident_id}`} className="underline">근거 로그 {i.evidence.length}건</Link></p>
+                );
+              })}
+            </dl>
+          ) : metrics.isError ? (
+            <div className="flex flex-wrap items-center gap-2 text-sm text-(--wn-muted)">
+              <p role="alert">운영 지표를 불러오지 못했습니다.</p>
+              {!metricsDisconnected ? <button type="button" className={outlineButton} onClick={() => { void metrics.refetch(); }}>다시 불러오기</button> : null}
+            </div>
+          ) : <p role="status" className="text-sm text-(--wn-muted)">{basisDay ? "운영 지표 조회 중" : basisMessage}</p>}
+        </section>
+        <section aria-labelledby="home-tasks-title" className={summaryItem}>
+          <div className="mb-2 flex items-baseline justify-between gap-2">
+            <h2 id="home-tasks-title" className="text-base font-semibold">내가 할 일</h2>
+            {role ? <span className="text-xs text-(--wn-muted)">{ROLES.find(item => item.v === role)?.l}</span> : null}
+          </div>
+          {reportMessage ? (
+            <div className="flex flex-wrap items-center gap-2 text-sm text-(--wn-muted)">
+              <p role="status">{reportMessage}</p>
+              {reportNotice}
+            </div>
+          ) : tasks.length ? (
+            <ul className="divide-y divide-(--wn-line)">
+              {tasks.map(report => (
+                <li key={report.report_no} className="py-2 first:pt-0 last:pb-0">
+                  <Link href={homeReportHref(report)} target="_blank" rel="noopener" className={`block text-sm font-semibold ${textLink}`}>
+                    {homeReportTitle(report)}
+                  </Link>
+                  <p className="mt-0.5 text-xs break-words text-(--wn-muted)">
+                    {report.my_task === "approve" ? homeReportStatus(report) : "반려 보고서 수정"}
+                    {" · "}{docNo(report.report_no, report.revision_no)}
+                  </p>
                 </li>
               ))}
             </ul>
-          )}
-          {!isAdmin ? (
-            <p className="mt-3 border-t border-(--wn-line) pt-2 text-xs text-(--wn-muted)">
-              다른 영역: {otherAreas.map((a) => `${a.area} ${a.open + a.done ? `이슈 ${a.open + a.done}건(최고 ${a.worst})` : "이슈 없음"}`).join(" · ")}
-            </p>
-          ) : null}
-        </Card>
+          ) : <p className="py-2 text-sm text-(--wn-muted)">처리할 일이 없습니다.</p>}
+        </section>
       </div>
-
-      {/* 3행: 운영 지표 (전체 폭) */}
-      <Card>
-        <h2 className="mb-2 text-base font-semibold">운영 지표</h2>
-        <ul className="grid gap-x-8 gap-y-1 text-sm md:grid-cols-2 lg:grid-cols-3">
-          {metrics.map((m) => (
-            <li key={m.key} className="flex justify-between"><span className="text-(--wn-muted)">{m.label}</span><span className="tabular-nums">{m.unit === "%" ? m.value.toFixed(2) : m.value.toLocaleString("ko-KR")}{m.unit} <span className="text-xs text-(--wn-muted)">(전날 {m.unit === "%" ? m.prev.toFixed(2) : m.prev.toLocaleString("ko-KR")})</span></span></li>
-          ))}
-        </ul>
-        <div role="img" aria-label="시간대별 요청 수. 14시에 오류가 가장 많음" className="mt-3 flex h-24 items-end gap-0.5">
-          {HOURLY.map((h) => (
-            <div key={h.hour} title={`${h.hour}시 요청 ${h.requests} · 오류 ${h.errors}`} className={`flex-1 rounded-t ${h.errors >= 20 ? "bg-(--wn-danger)" : "bg-(--wn-peri)"}`} style={{ height: `${Math.max(4, (h.requests / max) * 100)}%` }} />
-          ))}
-        </div>
-        <p className="mt-1 text-[11px] text-(--wn-muted)">0~23시(KST), 붉은 막대는 오류가 많았던 시간</p>
-      </Card>
     </>
   );
 }

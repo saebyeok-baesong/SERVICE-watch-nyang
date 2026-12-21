@@ -53,6 +53,20 @@ npm run dev   # http://localhost:3000 → /watch
 
 테스트 DB 이름은 `_test`로 끝나야 합니다 (`.env`의 `TEST_DATABASE_URL`).
 
+## 로그인 없이 화면 확인 (개발 전용)
+
+개발 중에는 로그인 없이 로그·홈3·보고서 화면을 볼 수 있습니다. 조회 전용 서버(`backend/local_demo/preview.py`, 127.0.0.1:8002)를 띄우고,
+프런트엔드를 `NEXT_PUBLIC_WATCH_LOCAL_READ_ONLY=1 API_PROXY_TARGET=http://127.0.0.1:8002 npm run dev -- -p 3001` 로 실행합니다 (자세한 순서는 `backend/local_demo/README.md`).
+로그인·권한 흐름을 시험할 때는 이 환경 변수 없이 `npm run dev` 로 띄웁니다.
+
+## 운영 반영 전 권한 체크 (필수)
+
+- [ ] `NEXT_PUBLIC_WATCH_LOCAL_READ_ONLY` 가 배포 설정·이미지·CI 어디에도 없다 (`frontend/src/app/watch/_components/readAccess.ts` 의 `localReadOnlyPreview` 가 `false` 가 되는지 확인)
+- [ ] `local_demo/preview.py` 를 운영에서 실행하지 않는다 (`APP_ENV=local` 일 때만 `/watch-demo` 라우터가 등록됨, `backend/app/api.py`)
+- [ ] 로그 조회는 관리자 권한(`require_admin`), 보고서 조회는 로그인(`require_login`)이 걸려 있다. 운영 빌드에서 로그인 없이 `/api/watch-demo/*` 가 열리지 않는다
+- [ ] 로그인하지 않은 상태와 일반 계정으로 `/watch/logs`, `/watch/home3`, `/watch/reports/local/*` 를 열어 제한되는지 직접 확인한다
+- [ ] 원문 조회에는 권한 검증과 감사 로그가 함께 남는다 (CLAUDE.md 핵심 원칙 3)
+
 ## 알려진 임시 사항
 
 - 역할 4개(MASTER/OWNER/VIEWER/WRITER)는 원본에서 가져온 로컬 테스트용입니다. 와치냥 전용 역할로 교체해야 합니다.

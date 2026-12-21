@@ -207,23 +207,23 @@ export const AREA_SUMMARY: { area: Area; lines: { label: string; value: string }
 ];
 
 // 역할별 '내가 할 일' (가상). 같은 틀에서 이 목록만 달라진다
-export const TASKS: Record<Role, { text: string; href: string; tag: string }[]> = {
+export const TASKS: Record<Role, { text: string; href?: string; tag: string }[]> = {
   security: [
     { text: "RPT-D-20261211 일일 종합 보고서 작성 완료·승인 요청", href: "/watch/reports/RPT-D-20261211", tag: "초안" },
-    { text: "SEC-20261211-001 로그인 시도 급증 확인", href: "/watch/logs?incident=SEC-20261211-001", tag: "처리 중" },
+    { text: "SEC-20261211-001 로그인 시도 급증 확인", tag: "처리 중" },
     { text: "RPT-D-20261208 반려 보고서 다시 작성(판 올리기)", href: "/watch/reports", tag: "반려됨" },
   ],
   infra: [
-    { text: "INC-20261211-001 자동 조치(롤백) 결과 확인", href: "/watch/logs?incident=INC-20261211-001", tag: "사후 확인" },
+    { text: "INC-20261211-001 자동 조치(롤백) 결과 확인", tag: "사후 확인" },
     { text: "RPT-I-INC-20261211-001 긴급 장애 조치 보고서 수정 필요 여부 확인", href: "/watch/reports/RPT-I-INC-20261211-001", tag: "승인 대기" },
   ],
   service: [
-    { text: "INC-20261211-001 원인 관련 코드 수정 요청 확인", href: "/watch/logs?incident=INC-20261211-001", tag: "수정 요청" },
+    { text: "INC-20261211-001 원인 관련 코드 수정 요청 확인", tag: "수정 요청" },
     { text: "전달된 일일 종합 보고서 읽기", href: "/watch/reports/RPT-D-20261210/read", tag: "전달됨" },
   ],
   admin: [
     { text: "전달된 일일 종합 보고서 읽기", href: "/watch/reports/RPT-D-20261210/read", tag: "전달됨" },
-    { text: "처리 중 이슈 1건 현황 확인", href: "/watch/logs?incident=SEC-20261211-001", tag: "처리 중" },
+    { text: "처리 중 이슈 1건 현황 확인", tag: "처리 중" },
   ],
 };
 

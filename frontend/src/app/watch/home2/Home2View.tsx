@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { useState } from "react";
 
+import { IncidentColumns } from "../_components/IncidentColumns";
+import { PreviewBar } from "../_components/PreviewBar";
 import { Card, Pill, useRole } from "../_components/Shell";
 import {
   AREA_SUMMARY, DAILY_DRAFT, HOME2_PREV, HOME2_TODAY, HOURLY, INCIDENTS, LOGS, REPORTS, REPORT_DATE, ROLES, ROLE_AREA,
@@ -67,19 +69,18 @@ export function Home2View() {
 
   return (
     <>
-      <div className="mb-4 flex flex-wrap items-center gap-2 text-xs text-(--wn-muted)">
-        <span>미리 보기 역할</span>
+      <PreviewBar>
         {ROLES.map((r) => (
           <button key={r.v} type="button" aria-pressed={role === r.v} onClick={() => { setRole(r.v); setAreaTab(ROLE_AREA[r.v] === "전체" ? "보안" : (ROLE_AREA[r.v] as Area)); setPicked(null); }} className={`rounded border px-3 py-1 ${role === r.v ? "border-(--wn-navy) bg-(--wn-navy) text-(--wn-cream)" : "border-(--wn-line) bg-white text-(--wn-ink)"}`}>
             {r.l}
           </button>
         ))}
         <Link href="/watch" className="ml-auto underline underline-offset-2">기존 홈과 비교</Link>
-      </div>
+      </PreviewBar>
 
       {/* ① 오늘의 운영 요약 & 긴급 상태 바 */}
       {urgentAlert || critical.length ? (
-        <div role="alert" className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded border-2 border-(--wn-danger) bg-white px-4 py-3">
+        <div role="alert" className="mb-3 flex flex-wrap items-center justify-between gap-2 wn-card-surface border-2 border-(--wn-danger) bg-white px-4 py-3">
           <p className="text-sm font-bold text-(--wn-danger)">
             {urgentAlert ? `승인이 필요한 긴급 장애 조치 보고서 ${pendingUrgent.filter((r) => r.status === "승인 대기").length}건` : ""}
             {urgentAlert && critical.length ? " · " : ""}
@@ -124,8 +125,8 @@ export function Home2View() {
       </ul>
 
       {/* ② 팀별 로그 추이 & 상관관계 */}
-      <div className="mb-4 grid gap-4 lg:grid-cols-5">
-        <Card className="lg:col-span-3">
+      <div className="mb-4 space-y-4">
+        <Card>
           <h2 className="text-base font-bold text-(--wn-ink)">시간대별 로그 양과 이상 구간</h2>
           <p className="mb-2 text-xs text-(--wn-muted)">막대 = 요청(로그) 수, 붉은 막대 = 오류 급증 구간{showSec ? ", ● = 보안 이벤트" : ""} · KST</p>
           <div role="img" aria-label="시간대별 로그 양. 2시와 14시에 이상 구간" className="relative flex h-44 items-end gap-0.5">
@@ -141,7 +142,7 @@ export function Home2View() {
           <div className="mt-1 flex justify-between text-[11px] text-(--wn-muted)"><span>0시</span><span>6시</span><span>12시</span><span>18시</span><span>23시</span></div>
         </Card>
 
-        <Card className="lg:col-span-2">
+        <Card>
           <div role="tablist" aria-label="영역" className="mb-3 flex gap-1">
             {(["보안", "인프라", "서비스"] as Area[]).map((a) => (
               <button key={a} role="tab" type="button" aria-selected={areaTab === a} onClick={() => setAreaTab(a)} className={`rounded border px-3 py-1 text-xs font-medium ${areaTab === a ? "border-(--wn-navy) bg-(--wn-navy) text-(--wn-cream)" : "border-(--wn-line) bg-white text-(--wn-ink)"}`}>
@@ -165,14 +166,12 @@ export function Home2View() {
                         <div key={l.label} className="flex justify-between"><dt className="text-(--wn-muted)">{l.label}</dt><dd className="font-medium tabular-nums text-(--wn-ink)">{l.value}</dd></div>
                       ))}
                     </dl>
-                    <ul className="mt-3 space-y-1.5">
-                      {list.map((i) => (
-                        <li key={i.incident_id} className="flex items-start justify-between gap-2 border-t border-(--wn-line) pt-1.5 text-sm">
-                          <span className="text-(--wn-ink)">{i.title}<span className="block text-xs text-(--wn-muted)">{i.incident_id} · {i.status}</span></span>
-                          <Pill tone={sevTone(i.severity)}>{i.severity}</Pill>
-                        </li>
-                      ))}
-                    </ul>
+                    <div className="mt-3">
+                      <IncidentColumns incidents={list.map(i => ({
+                        id: i.incident_id, title: i.title, detectedAt: i.detected,
+                        area: i.area, status: i.status, completed: i.status === "완료", meta: i.severity,
+                      }))} />
+                    </div>
                   </>
                 ) : (
                   <p className="mt-2 text-sm text-(--wn-ink)">이슈 {s.open + s.done}건 <span className="text-xs text-(--wn-muted)">· 상세는 해당 영역 담당자와 관리자만</span></p>
@@ -223,7 +222,7 @@ export function Home2View() {
                 {evidence.map((l) => (
                   <li key={l!.event_id} className="rounded border border-(--wn-line) px-2 py-1.5 text-xs">
                     <span className="tabular-nums text-(--wn-muted)">{kst(l!.timestamp, false)}</span> <span className="font-bold text-(--wn-ink)">{l!.event_name}</span>
-                    <Link href={`/watch/logs?event=${l!.event_id}`} className="ml-1 font-mono text-(--wn-navy) underline">{l!.event_id.slice(0, 13)}…</Link>
+                    <span title={l!.event_id} className="ml-1 font-mono text-(--wn-muted)">{l!.event_id.slice(0, 13)}…</span>
                   </li>
                 ))}
               </ul>
