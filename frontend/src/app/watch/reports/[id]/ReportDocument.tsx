@@ -1,3 +1,4 @@
+import { IncidentColumns } from "../../_components/IncidentColumns";
 import { INCIDENTS, METRICS, REPORTS, URGENT_DRAFT, docNo, kst, logById, type ReportItem } from "../../_data";
 import { Evidence } from "./Evidence";
 import { UrgentDocument } from "./UrgentDocument";
@@ -53,14 +54,14 @@ export function ReportDocument({ title, reportId, version, status, items }: { ti
   const collection = item(items, 0);
   return (
     <article className="text-(--wn-ink)">
-      <div className="rounded border border-(--wn-line) bg-white p-6">
+      <div className="wn-card-surface border border-(--wn-line) bg-white p-6">
         <header className="border-b border-(--wn-line) pb-3">
           <p className="text-xs text-(--wn-muted)">1쪽 · 요약</p>
           <h2 className="text-xl font-bold">{title}</h2>
           <p className="text-xs text-(--wn-muted)">{docNo(reportId, version)} · {status}</p>
         </header>
 
-        <section className="mt-4 rounded bg-(--wn-cream)/60 p-3">
+        <section className="mt-4 wn-card-surface bg-(--wn-cream)/60 p-3">
           <h3 className="text-sm font-semibold">한 줄 결론</h3>
           <p className="mt-1 text-sm leading-relaxed">{lead?.body}</p>
           <div className="mt-2"><Evidence refs={lead?.evidence ?? []} /></div>
@@ -70,7 +71,7 @@ export function ReportDocument({ title, reportId, version, status, items }: { ti
           <h3 className="mb-1 text-sm font-semibold">핵심 지표 (전날 대비)</h3>
           <ul className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-5">
             {METRICS.map((m) => (
-              <li key={m.key} className="rounded border border-(--wn-line) p-2">
+              <li key={m.key} className="wn-card-surface border border-(--wn-line) p-2">
                 <p className="text-[11px] text-(--wn-muted)">{m.label}</p>
                 <p className="font-semibold tabular-nums">{m.unit === "%" ? m.value.toFixed(2) : m.value.toLocaleString("ko-KR")}{m.unit}</p>
                 <p className="text-[11px] text-(--wn-muted)">전날 {m.unit === "%" ? m.prev.toFixed(2) : m.prev.toLocaleString("ko-KR")}</p>
@@ -79,17 +80,18 @@ export function ReportDocument({ title, reportId, version, status, items }: { ti
           </ul>
         </section>
 
-        <section className="mt-4">
-          <h3 className="mb-1 text-sm font-semibold">핵심 이슈와 조치 결과</h3>
-          <ul className="space-y-2 text-sm">
-            {issues.map((i) => (
-              <li key={i.incident_id} className="rounded border border-(--wn-line) p-3">
-                <p className="font-medium">{i.title} <span className="text-xs font-normal text-(--wn-muted)">({i.incident_id} · {i.severity} · {i.status})</span></p>
-                <p className="mt-1 text-xs text-(--wn-muted)">{i.status === "완료" ? `감지 ${kst(i.detected, false)} → 해결 ${kst(i.resolved!, false)} KST${i.auto_action ? " · 30분 초과로 자동 조치(롤백), 사후 보고" : ""}` : `담당 ${i.owner} · 확인 중`}</p>
-                <div className="mt-1"><Evidence refs={i.evidence.slice(0, 3).concat(i.incident_id)} /></div>
-              </li>
-            ))}
-          </ul>
+        <section className="wn-card-surface mt-4 border border-(--wn-line) p-3">
+          <h3 className="mb-2 text-sm font-semibold">핵심 이슈와 조치 결과</h3>
+          <IncidentColumns incidents={issues.map(i => ({
+            id: i.incident_id, title: i.title, area: i.area, detectedAt: i.detected,
+            status: i.status, completed: i.status === "완료", meta: i.severity,
+            detail: <>
+              <p>{i.status === "완료"
+                ? `해결 ${kst(i.resolved!, false)} KST${i.auto_action ? " · 30분 초과로 자동 조치(롤백), 사후 보고" : ""}`
+                : `담당 ${i.owner} · 확인 중`}</p>
+              <div className="mt-1"><Evidence refs={i.evidence.slice(0, 3).concat(i.incident_id)} /></div>
+            </>,
+          }))} />
           {action ? <p className="mt-2 text-xs text-(--wn-muted)">{action.body}</p> : null}
         </section>
 
@@ -101,7 +103,7 @@ export function ReportDocument({ title, reportId, version, status, items }: { ti
           </section>
         ) : null}
 
-        <section className="mt-4 rounded border border-(--wn-warn)/40 p-3">
+        <section className="mt-4 wn-card-surface border border-(--wn-warn)/40 p-3">
           <h3 className="text-sm font-semibold">사람 판단 필요 사항</h3>
           {needHuman.length === 0 ? <p className="mt-1 text-xs text-(--wn-muted)">신뢰도 60% 미만 항목 없음</p> : (
             <ul className="mt-1 list-disc pl-5 text-sm">
@@ -114,7 +116,7 @@ export function ReportDocument({ title, reportId, version, status, items }: { ti
         {collection ? <p className="mt-4 text-xs text-(--wn-muted)">{collection.body}</p> : null}
       </div>
 
-      <div className="mt-4 rounded border border-(--wn-line) bg-white p-6">
+      <div className="mt-4 wn-card-surface border border-(--wn-line) bg-white p-6">
         <p className="mb-2 text-xs text-(--wn-muted)">2쪽 · 별첨</p>
         <Appendix items={items} />
       </div>
@@ -126,7 +128,7 @@ export function ReportDocument({ title, reportId, version, status, items }: { ti
           {u.report_id === URGENT_DRAFT.id ? (
             <UrgentDocument title={u.title} reportId={u.report_id} stage={URGENT_DRAFT.stage} version={u.version} status={u.status} items={URGENT_DRAFT.items} />
           ) : (
-            <p className="rounded border border-(--wn-line) bg-white p-4 text-sm text-(--wn-muted)">이 보고서는 아직 가상 본문이 없습니다.</p>
+            <p className="wn-card-surface border border-(--wn-line) bg-white p-4 text-sm text-(--wn-muted)">이 보고서는 아직 가상 본문이 없습니다.</p>
           )}
         </div>
       ))}

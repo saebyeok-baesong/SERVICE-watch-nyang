@@ -68,7 +68,7 @@ export function UrgentDocument({ title, reportId, stage, version, status, items 
   ];
   return (
     <article className="text-(--wn-ink)">
-      <div className="rounded border border-(--wn-line) bg-white p-6">
+      <div className="wn-card-surface border border-(--wn-line) bg-white p-6">
         <header className="border-b border-(--wn-line) pb-3">
           <p className="text-xs text-(--wn-muted)">1쪽 · 요약</p>
           <h2 className="text-xl font-bold">{title}</h2>
@@ -85,7 +85,7 @@ export function UrgentDocument({ title, reportId, stage, version, status, items 
           <h3 className="mb-1 text-sm font-semibold">시간 (KST)</h3>
           <ul className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
             {times.map(([k, v]) => (
-              <li key={k} className="rounded border border-(--wn-line) p-2">
+              <li key={k} className="wn-card-surface border border-(--wn-line) p-2">
                 <p className="text-[11px] text-(--wn-muted)">{k}</p>
                 <p className="font-semibold tabular-nums">{v}</p>
               </li>
@@ -109,7 +109,7 @@ export function UrgentDocument({ title, reportId, stage, version, status, items 
         <p className="mt-4 text-xs text-(--wn-muted)">{item(items, 0)?.body}</p>
       </div>
 
-      <div className="mt-4 rounded border border-(--wn-line) bg-white p-6">
+      <div className="mt-4 wn-card-surface border border-(--wn-line) bg-white p-6">
         <p className="mb-2 text-xs text-(--wn-muted)">2쪽 · 별첨</p>
         <h2 className="text-base font-bold">별첨 0. 판단 근거와 제안 조치(상세)</h2>
         <Block title="판단 근거" it={item(items, 5)} />

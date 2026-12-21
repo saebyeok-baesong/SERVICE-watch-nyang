@@ -174,7 +174,7 @@ export function ReviewView({ reportId }: { reportId: string }) {
       </div>
       {previewOpen ? (
         <div role="dialog" aria-modal="true" aria-label="문서 미리보기" className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-(--wn-ink)/60 p-4">
-          <div className="my-8 w-full max-w-3xl rounded-md bg-(--wn-paper) p-6 text-(--wn-ink) shadow-xl">
+          <div className="my-8 w-full max-w-3xl wn-card-surface bg-(--wn-paper) p-6 text-(--wn-ink) shadow-xl">
             <div className="mb-4 flex items-start justify-between gap-2 border-b border-(--wn-line) pb-3">
               <div>
                 <p className="text-xs text-(--wn-muted)">전달될 문서 모양(PDF·DOCX 변환본 미리보기) · 가상 데이터</p>

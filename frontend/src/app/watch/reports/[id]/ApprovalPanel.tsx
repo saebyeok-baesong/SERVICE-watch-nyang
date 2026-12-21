@@ -138,7 +138,7 @@ export function ApprovalPanel({
               </>
             ) : null}
             {flow.stage === "done" ? (
-              <div className="rounded border border-(--wn-line) p-3">
+              <div className="wn-card-surface border border-(--wn-line) p-3">
                 <p className="text-sm font-medium">{askRequest ? "작성을 완료했습니다. 지금 승인 요청할까요?" : "작성 완료 · 승인 요청 전"}</p>
                 <label className="mt-2 block text-xs text-(--wn-muted)">
                   승인자 선택 ({kind === "daily" ? "일일 종합" : "긴급 장애 조치"} 승인자, 본인 제외)
