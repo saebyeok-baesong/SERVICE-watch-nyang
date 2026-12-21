@@ -58,6 +58,17 @@ class Settings(BaseSettings):
     mail_cooldown_seconds: int = 60
     mail_daily_limit: int = 10
 
+    # 와치냥 기본 룰셋 → 대상 서비스 Webhook / Discord 봇 알림 설정
+    watch_default_webhook_url: str = ""  # service_id 전용 매핑이 없을 때 쓸 기본 Webhook URL
+    watch_discord_username: str = "보안로그테스트"  # Discord Webhook 발신자 표시 이름
+    watch_incident_detail_url_template: str = ""  # 비우면 {FRONTEND_BASE_URL}/watch/incidents/{incident_id}
+    watch_service_webhooks: str = ""  # JSON 객체 문자열 예: {"maemusae":"http://localhost:8001/webhooks/watchnyang"}
+    watch_webhook_secret: str = ""  # X-WN-Signature(HMAC-SHA256) 서명용 시크릿
+    watch_webhook_timeout_seconds: float = 3.0
+    watch_webhook_max_retries: int = 2
+    # 기존 WatchNyang Discord 봇(OPS-watch-nyang과 동일 키). WATCH_DEFAULT_WEBHOOK_URL이 비어 있을 때 기본 알림 채널로 사용
+    discord_bot_token: str = ""
+    discord_security_channel_id: str = ""
 
     # 관리자 시드 계정 (uv run python -m app.users.seed). 로컬은 .env, 운영은 seed-admin 워크플로
     seed_admin_user_id: str = "admin"

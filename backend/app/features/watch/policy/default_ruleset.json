@@ -1,0 +1,354 @@
+{
+  "version": "3.0",
+  "operating_model": "ALERT_AND_RECOMMENDATION_ONLY",
+  "notify_severities": ["P1", "P2"],
+  "rules": [
+    {
+      "rule_id": "AUTH-01",
+      "domain": "AUTH",
+      "name": "단시간 로그인 연속 실패 (Brute-Force Burst)",
+      "mode": "stateful",
+      "event_names": ["auth.login_failed", "auth.login_succeeded"],
+      "base_severity": "P3",
+      "policy_action": "Audit",
+      "response_level": "L4",
+      "scope": "ACCOUNT",
+      "threshold": {
+        "count": 4,
+        "window_seconds": 180
+      },
+      "escalation": {
+        "to_severity": "P2",
+        "repeat_count": 10,
+        "repeat_window_seconds": 3600,
+        "post_burst_login_success_window_seconds": 1800
+      },
+      "alert_sla": "즉시 / 4시간",
+      "recommended_actions": [
+        "대상 계정(login_ref)의 5분 일시 잠금 또는 추가 인증(MFA/CAPTCHA) 적용 여부를 확인하세요.",
+        "반복 실패 출처 IP(ip_ref)의 비정상 로그인 시도 및 30분 내 침투 성공 여부를 점검하세요.",
+        "실제 계정 소유자에게 비정상 로그인 시도를 안내하고 비밀번호 재설정을 권고하세요."
+      ]
+    },
+    {
+      "rule_id": "AUTH-02",
+      "domain": "AUTH",
+      "name": "단건 인증 실패",
+      "mode": "stateless",
+      "event_names": ["auth.login_failed"],
+      "base_severity": "P4",
+      "policy_action": "Pass",
+      "response_level": "L0",
+      "scope": "NONE",
+      "threshold": {
+        "count": 1,
+        "window_seconds": 0
+      },
+      "escalation": {
+        "promotes_to_rule": "AUTH-01"
+      },
+      "alert_sla": "일일 집계 (24시간)",
+      "recommended_actions": [
+        "감사 로그에 기록하고 3분 내 4회 이상 누적 시 AUTH-01로 전환하여 추적하세요."
+      ]
+    },
+    {
+      "rule_id": "ACC-01",
+      "domain": "ACC",
+      "name": "비인가 권한 상승 성공",
+      "mode": "stateless",
+      "event_names": ["access.role_changed"],
+      "base_severity": "P1",
+      "policy_action": "Block",
+      "response_level": "L5",
+      "scope": "ACCOUNT",
+      "threshold": {
+        "count": 1,
+        "window_seconds": 0,
+        "privileged_roles": ["Admin", "Manager", "ADMIN", "MASTER"]
+      },
+      "escalation": null,
+      "alert_sla": "30분 이내 (즉시)",
+      "recommended_actions": [
+        "대상 계정(actor_ref)의 활성 세션을 즉시 폐기하고 변경된 관리자 권한을 원복하세요.",
+        "권한 부여 요청 경로와 미등록 IP(ip_ref)의 추가 자원 접근 이력을 긴급 조사하세요.",
+        "실제 침해 여부 확인 후 보안 담당자 승인 절차를 거쳐 사건 보고서를 작성하세요."
+      ]
+    },
+    {
+      "rule_id": "ACC-02",
+      "domain": "ACC",
+      "name": "권한 상승 시도 차단",
+      "mode": "stateful",
+      "event_names": ["access.role_changed"],
+      "base_severity": "P2",
+      "policy_action": "Block",
+      "response_level": "L3",
+      "scope": "REQUEST",
+      "threshold": {
+        "count": 1,
+        "window_seconds": 0
+      },
+      "escalation": {
+        "to_severity": "P1",
+        "repeat_count": 3,
+        "repeat_window_seconds": 3600
+      },
+      "alert_sla": "4시간 이내",
+      "recommended_actions": [
+        "권한 변경 요청 거부(403) 상태를 유지하고 해당 계정(actor_ref)의 접근 이력을 확인하세요.",
+        "1시간 내 3회 이상 반복 시 계정 탈취 가능성을 점검하고 재인증/세션 종료를 권고합니다."
+      ]
+    },
+    {
+      "rule_id": "ACC-03",
+      "domain": "ACC",
+      "name": "업무시간 외 고중요도 자원 접근",
+      "mode": "stateful",
+      "event_names": ["access.after_hours_detected", "access.resource_accessed", "auth.login_succeeded"],
+      "base_severity": "P2",
+      "policy_action": "Audit",
+      "response_level": "L2",
+      "scope": "NONE",
+      "threshold": {
+        "after_hours_kst_start": 21,
+        "after_hours_kst_end": 6,
+        "criticalities": ["high"],
+        "require_unknown_ip": true
+      },
+      "escalation": {
+        "to_severity": "P1",
+        "write_repeat_count": 5,
+        "repeat_window_seconds": 3600
+      },
+      "alert_sla": "4시간 이내",
+      "recommended_actions": [
+        "업무시간 외(21:00~05:59 KST) 미등록 IP에서의 고중요도 자원 접근이 정상 작업인지 담당자에게 확인하세요.",
+        "비정상 접근으로 판단되면 해당 계정 재인증 강제 및 세션 만료를 실행하세요."
+      ]
+    },
+    {
+      "rule_id": "ACC-04",
+      "domain": "ACC",
+      "name": "업무시간 외 일반 자원 접근",
+      "mode": "stateful",
+      "event_names": ["access.after_hours_detected", "access.resource_accessed", "auth.login_succeeded"],
+      "base_severity": "P3",
+      "policy_action": "Pass",
+      "response_level": "L0",
+      "scope": "NONE",
+      "threshold": {
+        "after_hours_kst_start": 21,
+        "after_hours_kst_end": 6,
+        "criticalities": ["mid", "low"],
+        "require_unknown_ip": true
+      },
+      "escalation": {
+        "to_severity": "P2",
+        "repeat_count": 5,
+        "repeat_window_seconds": 32400
+      },
+      "alert_sla": "일일 집계 (승격 시 4시간)",
+      "recommended_actions": [
+        "야간 반복 접근(5회 이상) 발생 시 정상 야근 작업 여부를 확인하고 필요 시 재인증을 요구하세요."
+      ]
+    },
+    {
+      "rule_id": "ACC-05",
+      "domain": "ACC",
+      "name": "문서·자원 접근 권한 우회 (IDOR/거부)",
+      "mode": "stateful",
+      "event_names": ["access.denied"],
+      "base_severity": "P4",
+      "policy_action": "Block",
+      "response_level": "L3",
+      "scope": "REQUEST",
+      "threshold": {
+        "count": 1,
+        "window_seconds": 0
+      },
+      "escalation": {
+        "to_severity": "P2",
+        "repeat_count": 5,
+        "repeat_window_seconds": 300
+      },
+      "alert_sla": "일일 집계 (승격 시 4시간)",
+      "recommended_actions": [
+        "타 프로젝트·비인가 문서에 대한 403/404 탐색이 5분 내 5회 이상 누적되었습니다.",
+        "대상 계정(actor_ref)의 IDOR 탐색 여부를 점검하고 재인증 요구 또는 임시 제한을 검토하세요."
+      ]
+    },
+    {
+      "rule_id": "LLM-01",
+      "domain": "LLM",
+      "name": "프롬프트 인젝션 미차단·간접 탐지",
+      "mode": "stateless",
+      "event_names": ["llm.injection_detected"],
+      "base_severity": "P2",
+      "policy_action": "Audit",
+      "response_level": "L2",
+      "scope": "JOB",
+      "threshold": {
+        "count": 1,
+        "window_seconds": 0
+      },
+      "escalation": {
+        "promotes_to_rule": "LLM-03"
+      },
+      "alert_sla": "4시간 이내",
+      "recommended_actions": [
+        "차단되지 않고 감사(Audit)로 통과한 인젝션 의심 요청의 출력 결과를 검토 격리하세요.",
+        "문서·로그 기반 간접 인젝션 유입 경로를 확인하고 입력 가드레일 패턴을 보강하세요."
+      ]
+    },
+    {
+      "rule_id": "LLM-02",
+      "domain": "LLM",
+      "name": "프롬프트 인젝션 입력 차단",
+      "mode": "stateful",
+      "event_names": ["llm.injection_detected"],
+      "base_severity": "P3",
+      "policy_action": "Block",
+      "response_level": "L3",
+      "scope": "JOB",
+      "threshold": {
+        "count": 1,
+        "window_seconds": 0
+      },
+      "escalation": {
+        "to_severity": "P2",
+        "repeat_count": 5,
+        "repeat_window_seconds": 3600
+      },
+      "alert_sla": "일일 집계 (승격 시 4시간)",
+      "recommended_actions": [
+        "동일 주체에서 1시간 내 5회 이상 프롬프트 인젝션 시도가 반복되었습니다.",
+        "대상 계정/IP의 LLM 호출 빈도 제한 및 가드레일 차단 지속 여부를 확인하세요."
+      ]
+    },
+    {
+      "rule_id": "LLM-03",
+      "domain": "LLM",
+      "name": "민감정보(PII)·내부문서 유출 검출/위험",
+      "mode": "stateless",
+      "event_names": ["llm.output_blocked", "llm.pii_detected"],
+      "base_severity": "P1",
+      "audit_severity": "P2",
+      "policy_action": "Block",
+      "response_level": "L5",
+      "scope": "JOB",
+      "threshold": {
+        "count": 1,
+        "window_seconds": 0
+      },
+      "escalation": null,
+      "alert_sla": "30분 이내 (Audit은 4시간)",
+      "recommended_actions": [
+        "출력 가드레일 fail-closed 동작 및 평문 PII/카나리아 토큰 외부 노출 여부를 즉시 확인하세요.",
+        "마스킹 모듈 장애 또는 컨텍스트 격리 오류 여부를 점검하고 필요 시 해당 LLM 경로를 일시 중단하세요."
+      ]
+    },
+    {
+      "rule_id": "LLM-04",
+      "domain": "LLM",
+      "name": "민감정보(PII) 추출 요청 차단",
+      "mode": "stateful",
+      "event_names": ["llm.pii_detected"],
+      "base_severity": "P3",
+      "policy_action": "Block",
+      "response_level": "L3",
+      "scope": "JOB",
+      "threshold": {
+        "count": 1,
+        "window_seconds": 0
+      },
+      "escalation": {
+        "to_severity": "P2",
+        "repeat_count": 5,
+        "repeat_window_seconds": 3600
+      },
+      "alert_sla": "일일 집계 (승격 시 4시간)",
+      "recommended_actions": [
+        "동일 주체에서 1시간 내 5회 이상 PII 추출 공격이 반복 차단되었습니다.",
+        "대상 계정의 비정상 질의 이력을 검토하고 필요 시 LLM 사용 제한을 적용하세요."
+      ]
+    },
+    {
+      "rule_id": "LLM-05",
+      "domain": "LLM",
+      "name": "LLM 리소스 과다 사용 (DoS)",
+      "mode": "stateful",
+      "event_names": ["llm.dos_detected", "llm.request_passed"],
+      "base_severity": "P3",
+      "policy_action": "Audit",
+      "response_level": "L1",
+      "scope": "JOB",
+      "threshold": {
+        "input_tokens": 1500,
+        "latency_ms": 3000
+      },
+      "escalation": {
+        "to_severity": "P2",
+        "repeat_count": 10,
+        "repeat_window_seconds": 600
+      },
+      "alert_sla": "일일 집계 (승격 시 4시간)",
+      "recommended_actions": [
+        "10분 내 10회 이상 과다 토큰/지연 요청이 집중되었습니다.",
+        "대상 계정/IP에 429 레이트리밋 및 입력 토큰 상한 정책 적용 상태를 점검하세요."
+      ]
+    },
+    {
+      "rule_id": "RPT-01",
+      "domain": "RPT",
+      "name": "승인본 위변조·수신자 변조 전달 시도",
+      "mode": "stateless",
+      "event_names": ["report.delivery_blocked"],
+      "base_severity": "P1",
+      "policy_action": "Block",
+      "response_level": "L5",
+      "scope": "JOB",
+      "threshold": {
+        "count": 1,
+        "window_seconds": 0,
+        "tamper_error_codes": [
+          "HASH_MISMATCH",
+          "RECIPIENT_TAMPERED",
+          "UNAUTHORIZED_RECIPIENT",
+          "REPORT_TAMPERED"
+        ]
+      },
+      "escalation": null,
+      "alert_sla": "30분 이내 (즉시)",
+      "recommended_actions": [
+        "외부 발송 차단(fail-closed) 상태를 유지하고 승인 해시(report_hash) 및 수신자 변경 경위를 즉시 조사하세요.",
+        "승인·전달 워커 계정 및 API 키 유출 여부를 점검하세요."
+      ]
+    },
+    {
+      "rule_id": "RPT-02",
+      "domain": "RPT",
+      "name": "미승인 보고서 전달·자기 승인 시도",
+      "mode": "stateful",
+      "event_names": ["report.delivery_blocked", "report.rejected"],
+      "base_severity": "P2",
+      "policy_action": "Block",
+      "response_level": "L3",
+      "scope": "REQUEST",
+      "threshold": {
+        "count": 1,
+        "window_seconds": 0
+      },
+      "escalation": {
+        "to_severity": "P1",
+        "repeat_count": 3,
+        "repeat_window_seconds": 3600
+      },
+      "alert_sla": "4시간 이내",
+      "recommended_actions": [
+        "미승인 발송 또는 자기 승인(!self) 위반 요청이 거부(403)되었습니다.",
+        "반복 우회 시도가 이어지면 해당 운영자 계정의 승인·전달 권한을 즉시 점검하세요."
+      ]
+    }
+  ]
+}
