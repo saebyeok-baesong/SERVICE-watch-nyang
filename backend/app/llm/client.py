@@ -32,7 +32,9 @@ def _api_key(provider: str) -> str:
 BYOK_PROVIDERS = {"openai"}
 
 
-def get_chat_model(*, api_key: str | None = None, model_name: str | None = None) -> BaseChatModel:
+def get_chat_model(
+    *, api_key: str | None = None, model_name: str | None = None, use_default_temperature: bool = False,
+) -> BaseChatModel:
     """설정값(LLM_PROVIDER, LLM_MODEL, 키, 온도, 시간 제한)으로 모델을 만듭니다.
 
     api_key 를 주면 서버 키 대신 그 키를 씁니다 (사용자가 입력한 키). 키는 저장하지 않고 로그에도 남기지 않습니다.
@@ -57,7 +59,7 @@ def get_chat_model(*, api_key: str | None = None, model_name: str | None = None)
             model_provider=provider,
             api_key=key,
             base_url=base_url,
-            temperature=llm_settings.llm_temperature,
+            temperature=None if use_default_temperature else llm_settings.llm_temperature,
             timeout=llm_settings.llm_timeout_seconds,
             max_retries=llm_settings.llm_max_retries,
         )
