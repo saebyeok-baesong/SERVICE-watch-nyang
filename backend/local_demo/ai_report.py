@@ -1,4 +1,4 @@
-"""Generate new AI drafts from the checked-in synthetic fixture only."""
+"""Generate grounded 000 drafts from the two local databases."""
 
 import argparse
 import json
@@ -11,18 +11,31 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from langchain_core.prompts import ChatPromptTemplate
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import create_engine, text
 from sqlalchemy.pool import NullPool
 
-from app.features.watch_demo.home import DAILY_LOOKUP_TIME, KST, local_service_db_url
+from app.features.watch_demo.home import KST, local_service_db_url
 from app.llm.client import get_chat_model
 from app.llm.config import llm_settings
 from app.llm.errors import LLMError, LLMTimeoutError, bad_output, not_configured
 from app.llm.structured import invoke_structured
 from local_demo.manage import demo_id
-from local_demo.seed_daily_report_day import sample_events
+from local_demo.report_inputs import (
+    InputUnavailable,
+    daily_window,
+    event_sources,
+    read_logs,
+)
 from local_demo.seed_report_document_preview import seed_documents
+from local_demo.urgent_ai import (
+    URGENT_PROMPT,
+    UrgentAnalysis,
+    recovery_still_valid,
+    render_urgent,
+    urgent_instructions,
+    urgent_sources,
+)
 
 SYSTEM_PROMPT = (
     "와치냥의 테스트용 운영 보고서 초안을 한국어로 작성하세요. 입력은 가상 로그입니다. "
@@ -34,9 +47,12 @@ SYSTEM_PROMPT = (
     "각 문단에 근거 로그의 코드 L01 등을 ref_ids로 지정하세요. 본문에 근거 번호를 직접 쓰지 마세요. "
     "요약에서는 사건과 영향 중심으로 정리하고 시간대별 나열은 본문에서 피하세요. "
     "항목별 문단은 최대 두 개로 간결하게 쓰고, 문단마다 근거 코드는 최대 세 개만 넣으세요. "
+    "원인 분석이 확정되지 않은 경우 관측 사실만 서술하세요. 상태 점검 실패와 지연이 동시에 발생해도 인과관계를 단정하지 마세요. "
+    "서로 다른 case는 별개의 사건입니다. 같은 사건의 탐지 집계와 개별 요청을 더하지 마세요. "
+    "case별로 주요 이슈와 조치·복구 결과를 빠뜨리지 말고, 각 사건에 해당하는 ref를 인용하세요. "
     "관련 내용이 없는 항목에는 빈 배열을 사용하세요."
 )
-REPORT_FORMAT = re.compile(r"RPT-(D-(\d{8})|I-(INC-(\d{8})-904))")
+REPORT_FORMAT = re.compile(r"RPT-(D-(\d{8})|I-((?:SEC|INC)-(\d{8})-\d{3}))")
 SECTIONS = (
     ("summary", "요약"), ("findings", "핵심 이슈"),
     ("actions", "조치 결과"), ("review", "담당자 확인 사항"),
@@ -46,96 +62,63 @@ SECTIONS = (
 CATEGORY_LABELS = {"infrastructure": "인프라", "security": "보안", "application": "서비스", "audit": "감사"}
 
 
-class SampleUnavailable(ValueError):
-    """Skip analysis when the local fixtures are incomplete or no longer match the seed."""
-
-
 class CitedParagraph(BaseModel):
-    text: str
-    ref_ids: list[str]
+    text: str = Field(min_length=1, max_length=600, description="근거 번호나 참조 코드 없이 사실만 서술한 한국어 문장")
+    ref_ids: list[str] = Field(min_length=1, max_length=8, description="이 문장을 뒷받침하는 입력의 ref 값. case 값은 제외")
 
 
 class DraftAnalysis(BaseModel):
-    summary: list[CitedParagraph]
-    findings: list[CitedParagraph]
-    actions: list[CitedParagraph]
-    review: list[CitedParagraph]
+    summary: list[CitedParagraph] = Field(min_length=1, max_length=5)
+    findings: list[CitedParagraph] = Field(max_length=5)
+    actions: list[CitedParagraph] = Field(max_length=5)
+    review: list[CitedParagraph] = Field(max_length=5)
 
 
 def daily_report_id(number):
     return demo_id(f"local-daily-report:{number}")
 
 
-def sample_scope(number, now):
+def report_scope(number, now):
     matched = REPORT_FORMAT.fullmatch(number)
     if not matched:
-        raise ValueError("일일 RPT-D-YYYYMMDD 또는 샘플 긴급 RPT-I-INC-YYYYMMDD-904를 지정해 주세요.")
+        raise ValueError("일일 RPT-D-YYYYMMDD 또는 긴급 RPT-I-{SEC·INC 사건 번호}를 지정해 주세요.")
     daily_day, incident, incident_day = matched.group(2, 3, 4)
     day = date.fromisoformat(daily_day or incident_day)
-    if daily_day and now.astimezone(KST) < datetime.combine(day + timedelta(days=1), DAILY_LOOKUP_TIME, KST):
+    if daily_day and now.astimezone(KST) < daily_window(day)[2]:
         raise ValueError("일일보고서는 대상일 다음 날 오전 8:30(KST)부터 분석할 수 있습니다.")
     return ("daily" if daily_day else "incident"), day, incident
 
 
-def checked_logs(source, day, incident):
-    expected = {row["id"]: row for row in sample_events(day) if incident is None or row["incident"] == incident}
-    params = {"ids": list(expected), "incident": incident}
-    rows = source.execute(text("""
-        SELECT e.event_id, e.timestamp, e.observed_at, e.category, e.event_name, e.level,
-               e.outcome, e.summary, e.attributes
-        FROM wn_log_demo.event e
-        WHERE e.environment='demo' AND e.service='maemusae-api' AND e.source='daily-report-fixture'
-          AND e.event_id=ANY(CAST(:ids AS uuid[]))
-          AND (CAST(:incident AS text) IS NULL OR EXISTS (
-              SELECT 1 FROM wn_log_demo.incident_event link
-              WHERE link.incident_id=:incident AND link.event_id=e.event_id
-          ))
-        ORDER BY e.timestamp, e.event_id
-    """), params).mappings().all()
-    if len(rows) != len(expected) or not rows:
-        raise SampleUnavailable("해당 날짜에 등록된 합성 로그 묶음이 없습니다.")
-    if incident and not source.scalar(text("""
-        SELECT EXISTS (
-            SELECT 1 FROM wn_log_demo.incident i
-            JOIN wn_log_demo.incident_event link ON link.incident_id=i.incident_id AND link.link_type='recovery'
-            JOIN wn_log_demo.event e ON e.event_id=link.event_id
-            WHERE i.incident_id=:incident AND i.environment='demo' AND i.status='resolved'
-              AND e.event_id=ANY(CAST(:ids AS uuid[])) AND e.timestamp=i.resolved_at
-              AND e.event_name='infra.recovery_confirmed' AND e.outcome='success'
-        )
-    """), params):
-        raise SampleUnavailable("긴급 최종보는 샘플 장애의 복구 확인 이후 생성합니다.")
-    result = []
-    for index, row in enumerate(rows, 1):
-        fixture = expected[row["event_id"]]
-        if (row["timestamp"] != fixture["at"] or row["observed_at"] != fixture["at"]
-                or row["category"] != fixture["category"] or row["event_name"] != fixture["name"]
-                or row["level"] != fixture["level"] or row["outcome"] != fixture["outcome"]
-                or row["summary"] != fixture["summary"] or row["attributes"] != json.loads(fixture["attributes"])):
-            raise SampleUnavailable("합성 로그의 내용이 시드 정의와 달라 분석을 중단했습니다.")
-        result.append({
-            "ref": f"L{index:02}", "source_id": str(row["event_id"]),
-            "time": row["timestamp"].astimezone(KST).isoformat(),
-            "category": row["category"], "event": row["event_name"], "level": row["level"],
-            "summary": row["summary"], "http_status": row["attributes"].get("http_status_code"),
-        })
-    return result
-
-
-def capture(source, number, now, provider):
-    kind, day, incident = sample_scope(number, now)
-    with source.connect() as db:
-        logs = checked_logs(db, day, incident)
+def capture(source, number, now, provider, *, daily_logs=None):
+    kind, day, incident = report_scope(number, now)
+    if incident:
+        if provider != "openai":
+            raise ValueError("긴급 최종보 분석 카드에는 OpenAI 공급자를 사용해 주세요.")
+        with source.connect() as db:
+            logs = urgent_sources(db, incident)
+    else:
+        if daily_logs is None:
+            with source.connect() as db:
+                daily_logs = read_logs(db, *daily_window(day))
+        if not daily_logs:
+            raise InputUnavailable("조회 기간에 분석할 로그가 없습니다.")
+        logs = event_sources(daily_logs)
     payload = json.dumps({
         "kind": kind, "day_kst": day.isoformat(),
+        **({"domain": logs[0]["category"]} if incident else {}),
         "events": [{key: value for key, value in row.items() if key != "source_id"} for row in logs],
     }, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return {
         "number": number, "kind": kind, "day": day, "incident": incident,
         "provider": provider, "model": "SystemLanguageModel.default" if provider == "apple" else llm_settings.llm_model,
-        "system_prompt": SYSTEM_PROMPT, "request_text": payload,
+        "system_prompt": URGENT_PROMPT if incident else SYSTEM_PROMPT, "request_text": payload,
         "sources": json.dumps(logs, ensure_ascii=False),
     }
+
+
+def uses_incident_cards(snapshot):
+    # Previously captured paragraph-format incidents must still replay their original input.
+    return snapshot["kind"] == "incident" and any(row.get("role") == "incident" for row in snapshot["sources"])
 
 
 def call_apple(snapshot):
@@ -184,12 +167,17 @@ def call_model(snapshot):
         raise not_configured()
     model = get_chat_model(api_key=key, model_name=snapshot["model"], use_default_temperature=True)
     prompt = ChatPromptTemplate.from_messages([("system", "{instructions}"), ("human", "{sample}")])
-    return invoke_structured(prompt, DraftAnalysis, {
-        "instructions": snapshot["system_prompt"], "sample": snapshot["request_text"],
+    urgent = uses_incident_cards(snapshot)
+    schema = UrgentAnalysis if urgent else DraftAnalysis
+    return invoke_structured(prompt, schema, {
+        "instructions": urgent_instructions(snapshot) if urgent else snapshot["system_prompt"],
+        "sample": snapshot["request_text"],
     }, model=model)
 
 
 def render_draft(snapshot, output, now):
+    if uses_incident_cards(snapshot):
+        return render_urgent(snapshot, output, now)
     sources = {row["ref"]: row for row in snapshot["sources"]}
     selected = {}
     body = []
@@ -205,9 +193,10 @@ def render_draft(snapshot, output, now):
         for item in paragraphs:
             content = " ".join(item.text.split())
             ids = list(dict.fromkeys(item.ref_ids))
-            if (not content or len(content) > 600 or not ids or len(ids) > 8
-                    or any(ref not in sources for ref in ids) or "[근거" in content):
-                raise bad_output()
+            if any(ref not in sources for ref in ids):
+                raise LLMError("REPORT_CITATION_NOT_FOUND", "입력에 없는 근거 번호입니다.")
+            if not content or "[근거" in content:
+                raise LLMError("REPORT_INVALID_TEXT", "보고서 문장 형식이 올바르지 않습니다.")
             for ref in ids:
                 if ref not in selected:
                     selected[ref] = len(selected) + 1
@@ -226,10 +215,10 @@ def render_draft(snapshot, output, now):
     return {
         "number": snapshot["report_no"], "kind": snapshot["kind"], "day": snapshot["sample_day"] if daily else None,
         "incident": snapshot["incident_id"], "stage": None if daily else "final",
-        "title": f"{snapshot['sample_day']} 일일 종합 보고서" if daily else "긴급 최종보 · 약관 조회 API 오류",
+        "title": f"{snapshot['sample_day']} 일일 종합 보고서" if daily else f"긴급 최종보 · {snapshot['incident_id']}",
         "source_type": "ai", "ai_provider": snapshot["provider"], "ai_model": snapshot["model"], "generated": now,
         "body": "\n".join(body).strip(), "appendix": "\n".join(appendix),
-        "refs": [("event", sources[ref]["source_id"], sources[ref]["summary"]) for ref in selected],
+        "refs": [(sources[ref].get("source_type", "event"), sources[ref]["source_id"], sources[ref]["summary"]) for ref in selected],
     }
 
 
@@ -239,7 +228,7 @@ def install(reports):
         db.exec_driver_sql(Path(__file__).with_suffix(".sql").read_text())
 
 
-def prepare_attempt(db, source, number, now, retry_only, provider, retry_limit, retry_delay):
+def prepare_attempt(db, source, number, now, retry_only, provider, retry_limit, retry_delay, *, daily_logs=None):
     if db.scalar(text("SELECT EXISTS (SELECT 1 FROM wn_report WHERE report_no=:number)"), {"number": number}):
         return "existing", None, None
     snapshot = db.execute(text("""
@@ -248,7 +237,7 @@ def prepare_attempt(db, source, number, now, retry_only, provider, retry_limit, 
     if snapshot is None:
         if retry_only:
             raise ValueError("재시도할 저장 입력이 없습니다.")
-        params = capture(source, number, now, provider or "openai")
+        params = capture(source, number, now, provider or "openai", daily_logs=daily_logs)
         snapshot = db.execute(text("""
             INSERT INTO wn_report_demo.ai_report_input
                 (report_no,kind,sample_day,incident_id,provider,model,system_prompt,request_text,sources)
@@ -257,6 +246,10 @@ def prepare_attempt(db, source, number, now, retry_only, provider, retry_limit, 
         """), params).mappings().one()
     elif provider and provider != snapshot["provider"]:
         raise ValueError("저장된 입력은 최초 분석 때 선택한 모델 공급자로만 다시 실행할 수 있습니다.")
+    elif snapshot["kind"] == "incident":
+        with source.connect() as logs:
+            if not recovery_still_valid(logs, snapshot):
+                raise InputUnavailable("사건의 복구 상태가 변경되어 기존 입력으로 최종보를 재시도할 수 없습니다.")
     db.execute(text("""
         UPDATE wn_report_demo.ai_report_attempt
         SET status='failed', error_code='ANALYSIS_INTERRUPTED', finished_at=clock_timestamp()
@@ -294,10 +287,10 @@ def finish_attempt(db, number, attempt, *, revision=None, error=None):
 
 def run_report(
     reports, source, number, *, retry_only=False, provider=None, analyze=call_model,
-    now=None, retry_limit=None, retry_delay=timedelta(),
+    now=None, retry_limit=None, retry_delay=timedelta(), daily_logs=None,
 ):
     now = now or datetime.now(KST)
-    sample_scope(number, now)
+    report_scope(number, now)
     with reports.connect() as db:
         with db.begin():
             locked = db.scalar(text("SELECT pg_try_advisory_lock(57106, hashtext(:number))"), {"number": number})
@@ -306,12 +299,16 @@ def run_report(
         try:
             with db.begin():
                 status, snapshot, attempt = prepare_attempt(
-                    db, source, number, now, retry_only, provider, retry_limit, retry_delay
+                    db, source, number, now, retry_only, provider, retry_limit, retry_delay, daily_logs=daily_logs
                 )
             if snapshot is None:
                 return status, None
             try:
                 draft = render_draft(snapshot, analyze(snapshot), now)
+                if snapshot["kind"] == "incident":
+                    with source.connect() as logs:
+                        if not recovery_still_valid(logs, snapshot):
+                            raise LLMError("REPORT_RECOVERY_CHANGED", "분석 중 사건의 복구 상태가 변경되었습니다.")
             except LLMError as exc:
                 with db.begin():
                     finish_attempt(db, number, attempt, error=exc.code)
@@ -334,7 +331,7 @@ def run_report(
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Generate a new local AI report from a synthetic sample")
+    parser = argparse.ArgumentParser(description="Generate a new local AI report from local logs")
     parser.add_argument("report_no")
     parser.add_argument("--retry", action="store_true", help="Reuse the existing stored AI input")
     parser.add_argument("--provider", choices=("apple", "openai"), help="Select the provider for a new input")

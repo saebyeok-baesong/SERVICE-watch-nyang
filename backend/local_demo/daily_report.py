@@ -1,8 +1,8 @@
-"""Collect yesterday's local logs and schedule one AI draft from the verified sample."""
+"""Collect yesterday's local logs and schedule a single draft from the collected rows."""
 
 import argparse
 from collections import Counter
-from datetime import datetime, time, timedelta
+from datetime import datetime, timedelta
 from time import sleep
 
 from sqlalchemy import create_engine, text
@@ -10,11 +10,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.pool import NullPool
 
 from app.features.watch_demo.home import DAILY_LOOKUP_TIME, KST, local_service_db_url
-from local_demo.ai_report import SampleUnavailable, install, run_report
+from local_demo.ai_report import install, run_report
 from local_demo.daily_lookup import run_lookup
 from local_demo.manage import demo_id
+from local_demo.report_inputs import SERVICE, InputUnavailable, daily_window, read_logs
 
-SERVICE = "maemusae-api"
 CATEGORIES = ("infrastructure", "security", "application", "audit")
 COLLECTION_NOTE = "로컬 일일보고서 로그 조회"
 ATTEMPT_LIMIT = 3
@@ -26,32 +26,7 @@ def report_window(now):
     cutoff = datetime.combine(now.date(), DAILY_LOOKUP_TIME, KST)
     if now < cutoff:
         return None
-    end = datetime.combine(now.date(), time.min, KST)
-    return end - timedelta(days=1), end, cutoff
-
-
-def read_logs(db, start, end, cutoff):
-    params = {"start": start, "end": end, "cutoff": cutoff, "service": SERVICE}
-    rows = [dict(row) for row in db.execute(text("""
-        SELECT event_id, timestamp AS occurred_at, observed_at AS received_at,
-               category, event_name, level, summary, 'event' AS source_type,
-               COALESCE(attributes->'http'->>'status_code', attributes->>'http_status_code') AS http_status
-        FROM wn_log_demo.event
-        WHERE environment='demo' AND service=:service
-          AND timestamp>=:start AND timestamp<:end AND observed_at<=:cutoff
-    """), params).mappings()]
-    if db.scalar(text("SELECT to_regclass('public.sec_event_log')")) is not None:
-        known = {row["event_id"] for row in rows}
-        rows.extend(
-            dict(row) for row in db.execute(text("""
-                SELECT event_id, occurred_at, received_at, 'security' AS category, event_name,
-                       level, NULL AS summary, 'security_event' AS source_type, NULL AS http_status
-                FROM public.sec_event_log
-                WHERE service_id=:service AND occurred_at>=:start AND occurred_at<:end
-                  AND received_at<=:cutoff
-            """), params).mappings() if row["event_id"] not in known
-        )
-    return sorted(rows, key=lambda row: (row["occurred_at"], row["event_id"]))
+    return daily_window(now.date() - timedelta(days=1))
 
 
 def record_collections(db, start, end, now, logs):
@@ -121,6 +96,7 @@ def run_daily(reports, source, now):
         """), {"day": day, "number": number}).one()
     if existing:
         return "existing", number
+    logs = None
     if not captured:
         with source.begin() as db:
             logs = read_logs(db, start, end, cutoff)
@@ -132,10 +108,10 @@ def run_daily(reports, source, now):
             return "check", number
     try:
         status, _ = run_report(
-            reports, source, number, now=now,
+            reports, source, number, now=now, daily_logs=logs,
             retry_limit=ATTEMPT_LIMIT, retry_delay=RETRY_DELAY,
         )
-    except SampleUnavailable:
+    except InputUnavailable:
         return "check", number
     return status, number
 

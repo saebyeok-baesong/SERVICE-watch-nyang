@@ -12,6 +12,13 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from app.features.watch_demo.analysis import (
+    AnalysisRequest,
+    CandidateSave,
+    analysis_state,
+    run_analysis,
+    save_candidate,
+)
 from app.features.watch_demo.home import (
     LocalLogFilters,
     LocalLogPage,
@@ -22,25 +29,35 @@ from app.features.watch_demo.home import (
     read_local_logs,
     read_report_detail,
     read_report_list,
+    read_report_menu,
     read_security_logs,
     require_unapproved_preview,
 )
-from local_demo.ai_report import daily_report_id
-from local_demo.manage import demo_id
-from local_demo.report_analysis import (
-    AnalysisRequest,
-    CandidateSave,
-    analysis_state,
+from app.features.watch_demo.versions import (
+    has_analysis_input,
     original_revision,
-    run_analysis,
-    save_candidate,
     version_history,
 )
-from local_demo.report_approval import ApprovalAction, approval_state, process_approval
+from app.features.watch_demo.workflow import (
+    ACTORS,
+    ApprovalAction,
+    Decide,
+    actor_ids,
+    approval_state,
+    process_approval,
+    working_evidence_options,
+)
+from local_demo.ai_report import daily_report_id
+from local_demo.manage import demo_id
 from local_demo.seed_infra_urgent_preview import REPORT_ID as INFRA_URGENT_REPORT_ID
-from local_demo.seed_infra_urgent_preview import REPORT_NO as INFRA_URGENT_REPORT_NO
 from local_demo.seed_report_document_preview import PREVIEW_REPORT_IDS
 from local_demo.seed_report_tasks import TASK_PREVIEW_ACCOUNTS, TASK_REPORT_IDS
+from local_demo.seed_urgent_report_comparison import (
+    COMPARISON_REPORT_IDS,
+    RESUBMISSION_SAMPLE,
+    REVIEW_SAMPLES,
+    review_report_id,
+)
 
 PREFIX = "/api/watch-demo"
 ANALYSIS_ORIGINS = {
@@ -82,17 +99,65 @@ def create_preview_app() -> FastAPI:
         if request.headers.get("origin") not in ANALYSIS_ORIGINS:
             raise HTTPException(403, "이 컴퓨터의 와치냥 화면에서만 로컬 샘플을 변경할 수 있습니다.")
 
-    def report_fixtures(db: Session):
+    def generated_incident_fixtures(db):
+        # Only synthetic drafts created by the local generator, never account-owned reports.
+        if not db.scalar(text("SELECT to_regclass('wn_report_demo.ai_report_attempt')")):
+            return ()
+        rows = db.execute(text("""
+            SELECT DISTINCT r.id, r.report_no
+            FROM wn_report_demo.ai_report_attempt t
+            JOIN wn_report_demo.ai_report_input i ON i.report_no=t.report_no
+            JOIN wn_report_revision v ON v.id=t.revision_id
+            JOIN wn_report r ON r.id=v.report_id AND r.report_no=t.report_no AND r.incident_id=i.incident_id
+            WHERE t.status='succeeded' AND i.kind='incident' AND r.kind=i.kind
+              AND v.revision_no=0 AND v.source_type='ai' AND v.status='draft' AND v.report_stage='final'
+              AND v.created_by IS NULL AND r.created_by IS NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM wn_report_revision edit WHERE edit.report_id=r.id AND edit.revision_no>0
+                    AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id=edit.created_by AND u.login_id=:author)
+              )
+        """), {"author": ACTORS["author"][0]})
+        return tuple(row.id for row in rows if row.id == demo_id(f"ai-report:{row.report_no}"))
+
+    def preview_original(db, report_no, *, lock=False):
+        # Only fixtures may be accessed with a role switch and no login.
+        original = original_revision(db, report_no, lock=lock)
+        ids = {INFRA_URGENT_REPORT_ID, *(review_report_id(n) for n in REVIEW_SAMPLES)}
+        if original["kind"] == "daily":
+            ids.add(daily_report_id(report_no))
+        elif original["report_id"] not in ids:
+            ids.update(generated_incident_fixtures(db))
+        if (original["report_id"] not in ids or original["report_owner"] is not None
+                or original["draft_owner"] is not None):
+            raise HTTPException(404, "역할 미리보기용 보고서를 찾을 수 없습니다.")
+        return original
+
+    def approval_preview_state(result):
+        latest = result["latest_revision"]
+        if latest and latest["status"] == "approved":
+            latest.pop("body_markdown", None)
+            latest.pop("appendix_markdown", None)
+        return result
+
+    def report_fixtures(db: Session, *, include_document_previews: bool = False):
         rows = db.execute(text("SELECT id, report_no FROM wn_report WHERE kind='daily' AND created_by IS NULL"))
         daily = tuple(row.id for row in rows if row.id == daily_report_id(row.report_no))
+        reviewable = daily + (INFRA_URGENT_REPORT_ID,) + tuple(review_report_id(number) for number in REVIEW_SAMPLES)
+        reviewable += generated_incident_fixtures(db)
         confirmed = ()
-        if daily and db.scalar(text("SELECT to_regclass('wn_report_demo.revision_edit')")):
+        if db.scalar(text("SELECT to_regclass('wn_report_demo.revision_edit')")):
             confirmed = tuple(db.scalars(text("""
                 SELECT v.id FROM wn_report_demo.revision_edit e
                 JOIN wn_report_revision v ON v.id=e.revision_id
                 JOIN wn_report_revision base ON base.id=e.base_revision_id AND base.report_id=v.report_id
-                WHERE v.report_id=ANY(CAST(:daily AS uuid[])) AND v.revision_no=1 AND base.revision_no=0
-            """), {"daily": list(daily)}))
+                WHERE v.report_id=ANY(CAST(:reviewable AS uuid[])) AND v.revision_no=base.revision_no+1
+            """), {"reviewable": list(reviewable)}))
+        if db.scalar(text("SELECT to_regclass('wn_report_demo.saved_candidate')")):
+            confirmed += tuple(db.scalars(text("""
+                SELECT v.id FROM wn_report_demo.saved_candidate c
+                JOIN wn_report_revision v ON v.id=c.revision_id
+                WHERE v.report_id=ANY(CAST(:reviewable AS uuid[]))
+            """), {"reviewable": list(reviewable)}))
         ai = ()
         if db.scalar(text("SELECT to_regclass('wn_report_demo.ai_report_attempt')")):
             ai = tuple(db.scalars(text("""
@@ -101,7 +166,11 @@ def create_preview_app() -> FastAPI:
                 JOIN wn_report r ON r.id=v.report_id AND r.report_no=t.report_no
                 WHERE t.status='succeeded' AND v.revision_no=0 AND v.source_type='ai'
             """)))
-        return {"fixture_ids": REPORT_FIXTURE_IDS + daily, "confirmed_fixture_ids": confirmed, "ai_fixture_ids": ai}
+        fixtures = REPORT_FIXTURE_IDS + daily + (review_report_id(RESUBMISSION_SAMPLE.report_no),)
+        if include_document_previews:
+            fixtures += tuple(COMPARISON_REPORT_IDS.values())
+            ai += tuple(PREVIEW_REPORT_IDS.values())
+        return {"fixture_ids": fixtures, "confirmed_fixture_ids": confirmed, "ai_fixture_ids": ai}
 
     @preview.get(f"{PREFIX}/home3")
     def local_home(
@@ -132,20 +201,39 @@ def create_preview_app() -> FastAPI:
             **report_fixtures(db),
         )
 
+    @preview.get(f"{PREFIX}/reports")
+    def report_menu(db: Session = Depends(read_db)):
+        return read_report_menu(db, None, **report_fixtures(db, include_document_previews=True))
+
     @preview.get(f"{PREFIX}/reports/{{report_no}}")
     def detail(report_no: str, response: Response, db: Session = Depends(read_db)):
-        fixtures = report_fixtures(db)
-        fixtures["ai_fixture_ids"] += tuple(PREVIEW_REPORT_IDS.values())
-        result = read_report_detail(report_no, response, db, None, **fixtures)
-        result["analysis_preview"] = report_no == INFRA_URGENT_REPORT_NO
-        result["approval_preview"] = result["analysis_preview"] or daily_report_id(report_no) in fixtures["fixture_ids"]
+        fixtures = report_fixtures(db, include_document_previews=True)
+        sample = REVIEW_SAMPLES.get(report_no)
+        try:
+            original = preview_original(db, report_no)
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+            original = None
+        try:
+            result = read_report_detail(report_no, response, db, None, **fixtures)
+        except HTTPException as exc:
+            if original and exc.headers and exc.headers.get("X-Watch-Error") == "APPROVED_LOGIN_REQUIRED":
+                exc.headers = {**exc.headers, "X-Watch-Approval-Preview": "status"}
+            raise
+        incident_info = result["report"].get("incident_info")
+        if sample and incident_info and incident_info["incident_id"] == sample.incident:
+            incident_info["target"] = sample.target
+        result["analysis_preview"] = bool(original and has_analysis_input(db, original["id"]))
+        result["initial_review_preview"] = original is not None
+        result["approval_preview"] = original is not None
         return result
 
     @preview.get(f"{PREFIX}/reports/{{report_no}}/analysis")
     def read_analysis(report_no: str, db: Session = Depends(read_db)):
         try:
             require_unapproved_preview(db, report_no)
-            return analysis_state(db, original_revision(db, report_no)["id"])
+            return analysis_state(db, preview_original(db, report_no)["id"])
         except SQLAlchemyError as exc:
             raise HTTPException(503, "로컬 분석 기록을 조회하지 못했습니다.") from exc
 
@@ -154,7 +242,7 @@ def create_preview_app() -> FastAPI:
         require_local_action(request)
         try:
             with Session(analysis_db) as db, db.begin():
-                original_revision(db, report_no, lock=True)
+                preview_original(db, report_no, lock=True)
                 require_unapproved_preview(db, report_no)
                 revision = run_analysis(db, report_no, action)
                 return analysis_state(db, revision)
@@ -165,7 +253,8 @@ def create_preview_app() -> FastAPI:
     def read_versions(report_no: str, db: Session = Depends(read_db)):
         try:
             require_unapproved_preview(db, report_no)
-            return version_history(db, report_no)
+            preview_original(db, report_no)
+            return version_history(db, report_no, include_all_sources=False)
         except SQLAlchemyError as exc:
             raise HTTPException(503, "로컬 버전 이력을 조회하지 못했습니다.") from exc
 
@@ -174,17 +263,26 @@ def create_preview_app() -> FastAPI:
         require_local_action(request)
         try:
             with Session(analysis_db) as db, db.begin():
-                original_revision(db, report_no, lock=True, include_daily=True)
+                preview_original(db, report_no, lock=True)
                 require_unapproved_preview(db, report_no)
-                return {"revision_no": save_candidate(db, report_no, candidate.attempt_id)}
+                return {"revision_no": save_candidate(db, report_no, candidate.attempt_id, author_id=actor_ids(db)["author"])}
         except SQLAlchemyError as exc:
             raise HTTPException(503, "새 버전을 저장하지 못했습니다.") from exc
+
+    @preview.get(f"{PREFIX}/reports/{{report_no}}/evidence-options")
+    def read_evidence_options(report_no: str, revision_no: Annotated[int, Query(ge=1, le=999)],
+                              db: Session = Depends(read_db)):
+        try:
+            preview_original(db, report_no)
+            return working_evidence_options(db, report_no, revision_no)
+        except SQLAlchemyError as exc:
+            raise HTTPException(503, "근거로 선택할 로그를 불러오지 못했습니다.") from exc
 
     @preview.get(f"{PREFIX}/reports/{{report_no}}/approval")
     def read_approval(report_no: str, db: Session = Depends(read_db)):
         try:
-            require_unapproved_preview(db, report_no)
-            return approval_state(db, report_no)
+            preview_original(db, report_no)
+            return approval_preview_state(approval_state(db, report_no))
         except SQLAlchemyError as exc:
             raise HTTPException(503, "로컬 결재 이력을 조회하지 못했습니다.") from exc
 
@@ -193,14 +291,10 @@ def create_preview_app() -> FastAPI:
         require_local_action(request)
         try:
             with Session(analysis_db) as db, db.begin():
-                original_revision(db, report_no, lock=True, include_daily=True)
-                require_unapproved_preview(db, report_no)
-                result = process_approval(db, report_no, action)
-                latest = result["latest_revision"]
-                if latest and latest["status"] == "approved":
-                    latest.pop("body_markdown", None)
-                    result["requests"] = []
-                return result
+                preview_original(db, report_no, lock=True)
+                if not isinstance(action, Decide):
+                    require_unapproved_preview(db, report_no)
+                return approval_preview_state(process_approval(db, report_no, action))
         except SQLAlchemyError as exc:
             raise HTTPException(503, "로컬 결재 상태를 저장하지 못했습니다.") from exc
 

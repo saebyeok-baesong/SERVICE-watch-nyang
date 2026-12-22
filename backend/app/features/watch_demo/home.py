@@ -522,6 +522,11 @@ def _accessible_reports(
     except RuntimeError as exc:
         raise HTTPException(status_code=404, detail="찾을 수 없습니다.") from exc
     try:
+        author_draft_ids = []
+        if principal is not None:
+            from app.features.watch_demo.access import author_drafts
+
+            author_draft_ids = author_drafts(db, principal)
         rows = (
             db.execute(
                 text("""
@@ -540,11 +545,13 @@ def _accessible_reports(
                             OR (r.id = ANY(CAST(:ai_fixture_ids AS uuid[]))
                                 AND v.source_type = 'ai' AND v.status = 'draft')
                         ))
-                        OR (r.kind='daily' AND v.revision_no=1 AND v.source_type='human'
+                        OR (v.revision_no>0 AND v.source_type='human'
                             AND v.id = ANY(CAST(:confirmed_fixture_ids AS uuid[])))
                     )
                 ) OR (NOT :fixture_only AND (
                    :is_admin OR r.created_by = :user_id OR v.created_by = :user_id
+                   OR (r.id=ANY(CAST(:author_drafts AS uuid[])) AND v.revision_no=0 AND v.status='draft'
+                       AND NOT EXISTS (SELECT 1 FROM wn_report_revision n WHERE n.report_id=r.id AND n.revision_no>0))
                    OR EXISTS (
                         SELECT 1 FROM wn_approval_request ar
                         LEFT JOIN wn_approval_step ast ON ast.request_id=ar.id
@@ -592,6 +599,7 @@ def _accessible_reports(
                     "user_id": principal.user_id if principal else None,
                     "is_admin": principal is not None and ADMIN_ROLE in principal.roles,
                     "fixture_only": principal is None,
+                    "author_drafts": author_draft_ids,
                     "fixture_ids": list(fixture_ids),
                     "ai_fixture_ids": list(ai_fixture_ids),
                     "confirmed_fixture_ids": list(confirmed_fixture_ids),
@@ -650,7 +658,7 @@ def read_report_list(
     return {"reports": rows, "daily_missing": daily_missing}
 
 
-def _demo_details(evidence: list[dict]) -> None:
+def _demo_details(evidence: list[dict], *, incident_id: str | None = None) -> None:
     """Only non-sensitive, allowlisted fields from the synthetic source are exposed."""
     local_rows = [row for row in evidence if row["source_system"] == "local_demo"]
     for row in evidence:
@@ -673,8 +681,12 @@ def _demo_details(evidence: list[dict]) -> None:
                         row["source_status"] = "not_found"
                         continue
                     if kind == "event":
-                        statement = """SELECT event_id,timestamp,category,event_name,level,outcome,outcome_subject,summary
-                            FROM wn_log_demo.event WHERE event_id=:id AND environment='demo'"""
+                        statement = """SELECT e.event_id,e.timestamp,e.category,e.event_name,e.level,
+                                e.outcome,e.outcome_subject,e.summary,link.link_type
+                            FROM wn_log_demo.event e
+                            LEFT JOIN wn_log_demo.incident_event link
+                                ON link.event_id=e.event_id AND link.incident_id=:incident_id
+                            WHERE e.event_id=:id AND e.environment='demo'"""
                     elif kind == "security_event":
                         statement = """SELECT event_id,occurred_at AS timestamp,'security' AS category,event_name,level
                             FROM public.sec_event_log WHERE event_id=:id AND service_id='maemusae-api'"""
@@ -685,7 +697,7 @@ def _demo_details(evidence: list[dict]) -> None:
                 else:
                     continue
                 result = (
-                    source.execute(text(statement), {"id": value}).mappings().first()
+                    source.execute(text(statement), {"id": value, "incident_id": incident_id}).mappings().first()
                 )
                 row["source_status"] = "available" if result else "not_found"
                 row["detail"] = dict(result) if result else None
@@ -693,6 +705,18 @@ def _demo_details(evidence: list[dict]) -> None:
         for row in local_rows:
             row["source_status"] = "unavailable"
             row["detail"] = None
+
+
+def _demo_incident_info(incident_id: str) -> dict | None:
+    try:
+        with source_engine().connect() as source:
+            row = source.execute(text("""
+                SELECT incident_id, domain, service AS target, status, severity, detected_at, resolved_at
+                FROM wn_log_demo.incident WHERE incident_id=:incident_id AND environment='demo'
+            """), {"incident_id": incident_id}).mappings().one_or_none()
+    except (RuntimeError, SQLAlchemyError):
+        return None
+    return dict(row) if row else None
 
 
 def approved_documents(db: Session, *, user_id: int | None = None, report_no: str | None = None):
@@ -754,6 +778,35 @@ def approved_report_list(
     ]}
 
 
+def read_report_menu(
+    db: Session, principal: Principal | None, *,
+    fixture_ids: tuple[UUID, ...] = (), ai_fixture_ids: tuple[UUID, ...] = (),
+    confirmed_fixture_ids: tuple[UUID, ...] = (),
+):
+    rows = _accessible_reports(
+        db, principal, fixture_ids=fixture_ids, ai_fixture_ids=ai_fixture_ids,
+        confirmed_fixture_ids=confirmed_fixture_ids,
+    )
+    # The detail route resolves an approved version before considering any other revision.
+    approved = {
+        row["report_no"]: row
+        for row in approved_documents(db, user_id=principal.user_id if principal else None)
+    }
+    openable = [row for row in rows if row["report_no"] not in approved]
+    openable.extend(dict(row) for row in approved.values() if row["can_read"])
+    openable.sort(key=lambda row: (row["created_at"], row["report_no"]), reverse=True)
+    fields = ("report_no", "kind", "report_date", "revision_no", "title", "status", "pending_step", "created_at")
+    return {"reports": [{key: row.get(key) for key in fields} for row in openable]}
+
+
+@router.get("/reports")
+def report_menu(
+    response: Response, principal: Principal = Depends(require_login), db: Session = Depends(get_db),
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    return read_report_menu(db, principal)
+
+
 @router.get("/reports/{report_no}")
 def report_detail(
     report_no: str,
@@ -762,7 +815,12 @@ def report_detail(
     db: Session = Depends(get_db),
 ):
     """Read the user's accessible report version; never return masked originals."""
-    return read_report_detail(report_no, response, db, principal)
+    from app.features.watch_demo.access import login_workflow
+
+    result = read_report_detail(report_no, response, db, principal)
+    if workflow := login_workflow(db, result["report"], principal):
+        result["workflow"] = workflow
+    return result
 
 
 def read_report_detail(
@@ -802,17 +860,35 @@ def read_report_detail(
     row.pop("my_task")
     rev_id = row.pop("revision_id")
     content, evidence = read_revision_content(db, rev_id, include_all_sources=principal is not None)
+    if row["status"] == "rejected":
+        content["rejection_reason"] = read_rejection_reason(db, rev_id)
     return {"report": {**row, **content}, "evidence": evidence}
+
+
+def read_rejection_reason(db: Session, revision_id: UUID) -> str | None:
+    try:
+        return db.scalar(
+            text("""
+                SELECT COALESCE(NULLIF(btrim(s.reason_text), ''), NULLIF(btrim(s.reason_code), ''))
+                FROM wn_approval_request a
+                JOIN wn_approval_step s ON s.request_id = a.id
+                WHERE a.revision_id = :revision_id AND a.status = 'rejected' AND s.decision = 'rejected'
+                ORDER BY s.decided_at DESC NULLS LAST, a.requested_at DESC, s.id DESC
+                LIMIT 1
+            """),
+            {"revision_id": revision_id},
+        )
+    except SQLAlchemyError as exc:
+        raise HTTPException(503, "반려 사유를 불러올 수 없습니다.") from exc
 
 
 def read_revision_content(db: Session, revision_id: UUID, *, include_all_sources: bool):
     """Read document content after the caller has checked access to this exact version."""
     try:
-        content = (
+        content = dict(
             db.execute(
-                text(
-                    "SELECT body_markdown,appendix_markdown,source_type FROM wn_report_revision WHERE id=:id"
-                ),
+                text("""SELECT v.body_markdown,v.appendix_markdown,v.source_type,v.report_stage,r.incident_id
+                    FROM wn_report_revision v JOIN wn_report r ON r.id=v.report_id WHERE v.id=:id"""),
                 {"id": revision_id},
             )
             .mappings()
@@ -832,9 +908,32 @@ def read_revision_content(db: Session, revision_id: UUID, *, include_all_sources
             .mappings()
             .all()
         ]
+        if (content["source_type"] == "human"
+                and db.scalar(text("SELECT to_regclass('wn_report_demo.revision_edit')"))):
+            # Compare only human edits to their parent. A saved analysis candidate
+            # can also contain new events, which were not added by the reviewer.
+            added_events = set(db.execute(text("""
+                SELECT e.source_type,e.source_id FROM wn_report_revision target
+                JOIN wn_report_revision v ON v.report_id=target.report_id AND v.revision_no<=target.revision_no
+                JOIN wn_report_demo.revision_edit edit ON edit.revision_id=v.id
+                JOIN wn_report_evidence e ON e.revision_id=v.id
+                WHERE target.id=:id AND e.source_system='local_demo' AND e.source_type IN ('event','security_event')
+                  AND NOT EXISTS (
+                      SELECT 1 FROM wn_report_evidence base WHERE base.revision_id=edit.base_revision_id
+                          AND base.source_system=e.source_system AND base.source_type=e.source_type
+                          AND base.source_id=e.source_id
+                  )
+            """), {"id": revision_id}))
+            for item in evidence:
+                if (item["source_system"] == "local_demo"
+                        and (item["source_type"], item["source_id"]) in added_events):
+                    item["added_by_author"] = True
     except SQLAlchemyError as exc:
         raise HTTPException(
             status_code=503, detail="보고서를 불러올 수 없습니다."
         ) from exc
-    _demo_details(evidence)
-    return dict(content), evidence
+    incident_id = content.pop("incident_id")
+    if content.pop("report_stage") == "final" and incident_id:
+        content["incident_info"] = _demo_incident_info(incident_id)
+    _demo_details(evidence, incident_id=incident_id)
+    return content, evidence

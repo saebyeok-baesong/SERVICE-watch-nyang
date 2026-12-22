@@ -283,6 +283,96 @@ def test_home3_reports_only_local(client, make_user, login, monkeypatch):
     assert client.get("/api/watch-demo/home3/reports", headers=token).status_code == 404
 
 
+def test_report_menu_matches_openable_detail(client, db, make_user, login, monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "app_env", "local")
+    monkeypatch.setattr(settings, "database_url", "postgresql+psycopg://example@localhost:55432/watchnyang_service")
+    author = make_user("menuauthor")
+    approver = make_user("menuapprover")
+    make_user("menuadmin", admin=True)
+    daily_no = "RPT-D-20261214"
+    incident_no = "RPT-I-INC-20261214-001"
+    daily = add_report(db, kind="daily", number=daily_no, report_date=date(2026, 12, 14))
+    urgent = add_report(db, kind="incident", number=incident_no, incident_id="INC-20261214-001")
+    db.execute(report.update().where(report.c.id.in_([daily, urgent])).values(created_by=author.id))
+    approved = add_revision(db, daily, 1)
+    newer = add_revision(db, daily, 2)
+    add_revision(db, urgent)
+    db.execute(revision.update().where(revision.c.id == approved).values(title="승인된 일일 보고서", status="approved"))
+    db.execute(revision.update().where(revision.c.id == newer).values(title="아직 승인되지 않은 수정본"))
+    request_id = uuid4()
+    db.execute(approval_request.insert().values(
+        id=request_id, revision_id=approved, requested_by=author.id, status="approved",
+        content_digest="test", hash_scope="content_only",
+    ))
+    db.execute(approval_step.insert().values(
+        id=uuid4(), request_id=request_id, approver_id=approver.id, step_no=1,
+        decision="approved", action="final", decided_at=datetime.now(UTC),
+    ))
+
+    def menu(headers):
+        response = client.get("/api/watch-demo/reports", headers=headers)
+        assert response.status_code == 200, response.text
+        return {row["report_no"]: row for row in response.json()["reports"]}
+
+    assert client.get("/api/watch-demo/reports").status_code == 401
+    author_headers = login("menuauthor")
+    author_rows = menu(author_headers)
+    assert set(author_rows) == {daily_no, incident_no}
+    assert [author_rows[number]["kind"] for number in (daily_no, incident_no)] == ["daily", "incident"]
+    for number, row in author_rows.items():
+        detail = client.get(f"/api/watch-demo/reports/{number}", headers=author_headers)
+        assert detail.status_code == 200
+        assert "body_markdown" not in row
+        assert row["title"] == detail.json()["report"]["title"]
+        assert row["revision_no"] == detail.json()["report"]["revision_no"]
+    assert author_rows[daily_no]["revision_no"] == 1
+    assert set(menu(login("menuapprover"))) == {daily_no}
+    assert set(menu(login("menuadmin"))) == {incident_no}
+
+
+def test_daily_report_detail_reads_rejection_reason_for_its_revision(client, db, make_user, login, monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "app_env", "local")
+    monkeypatch.setattr(settings, "database_url", "postgresql+psycopg://example@localhost:55432/watchnyang_service")
+    author = make_user("rejectionauthor")
+    approver = make_user("rejectionapprover")
+    make_user("rejectionoutsider")
+    number = "RPT-D-20261214"
+    report_id = add_report(db, kind="daily", number=number, report_date=date(2026, 12, 14))
+    db.execute(report.update().where(report.c.id == report_id).values(created_by=author.id))
+
+    for revision_no, reason in ((0, "이전 판의 반려 사유"), (1, "복구 근거를 보완해 주세요.")):
+        revision_id = add_revision(db, report_id, revision_no)
+        db.execute(revision.update().where(revision.c.id == revision_id).values(status="rejected"))
+        request_id = uuid4()
+        db.execute(approval_request.insert().values(
+            id=request_id, revision_id=revision_id, requested_by=author.id, status="rejected",
+            content_digest="test", hash_scope="content_only",
+        ))
+        db.execute(approval_step.insert().values(
+            id=uuid4(), request_id=request_id, approver_id=approver.id, step_no=2,
+            decision="rejected", action="reject", reason_text=reason, decided_at=datetime.now(UTC),
+        ))
+
+    url = f"/api/watch-demo/reports/{number}"
+    assert client.get(url, headers=login("rejectionoutsider")).status_code == 404
+    author_headers = login("rejectionauthor")
+    rejected = client.get(url, headers=author_headers)
+    assert rejected.status_code == 200
+    assert rejected.json()["report"]["revision_no"] == 1
+    assert rejected.json()["report"]["rejection_reason"] == "복구 근거를 보완해 주세요."
+    assert rejected.json()["report"]["body_markdown"] == "## 요약\n가상 본문"
+
+    add_revision(db, report_id, 2)
+    draft = client.get(url, headers=author_headers)
+    assert draft.status_code == 200
+    assert draft.json()["report"]["revision_no"] == 2
+    assert "rejection_reason" not in draft.json()["report"]
+
+
 def test_report_detail_enforces_scope_and_delivered_version(
     client, db, make_user, login, monkeypatch
 ):

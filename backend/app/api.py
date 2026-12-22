@@ -25,5 +25,9 @@ api_router.include_router(watch_router)
 
 if settings.app_env == "local":
     from app.features.watch_demo.home import router as watch_demo_router
+    from app.features.watch_demo.people import router as watch_people_router
+    from app.features.watch_demo.routes import router as report_workflow_router
 
     api_router.include_router(watch_demo_router)
+    api_router.include_router(watch_people_router)
+    api_router.include_router(report_workflow_router)
