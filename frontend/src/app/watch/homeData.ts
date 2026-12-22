@@ -58,6 +58,39 @@ type HomeMetric = {
 
 export type HomeMetricComparison = { metrics: HomeMetric[]; previous_metrics: HomeMetric[] };
 
+export const OPERATING_METRICS = [
+  { key: "request_count", name: "전체 요청 수", unit: "건" },
+  { key: "http_5xx_rate", name: "서버 오류율 (5xx)", unit: "%" },
+  { key: "login_failure_count", name: "로그인 실패", unit: "건", security: true },
+] as const;
+
+export function metricText(value: MetricValue | undefined, unit: "건" | "%") {
+  if (value == null) return null;
+  const number = Number(value);
+  if (!Number.isFinite(number)) return null;
+  const precision = unit === "%" ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : undefined;
+  return number.toLocaleString("ko-KR", precision) + unit;
+}
+
+export function useOperatingMetricComparison(day: string | null) {
+  return useQuery({
+    queryKey: ["watch", "home3", "metrics", day],
+    queryFn: async ({ signal }) => {
+      const result = await readWatch<HomeMetricComparison>("/home3", {
+        signal,
+        params: { metrics_date: day },
+      });
+      if (!Array.isArray(result.metrics) || !Array.isArray(result.previous_metrics)) {
+        throw new Error("운영 지표 비교 결과가 없습니다.");
+      }
+      return result;
+    },
+    enabled: day !== null,
+    retry: false,
+    refetchInterval: query => isHomeDatabaseUnavailable(query.state.error) ? 30_000 : false,
+  });
+}
+
 export function isHomeDatabaseUnavailable(error: unknown) {
   return isAxiosError(error) && error.response?.status === 503
     && error.response.headers["x-watch-error"] === "DB_UNAVAILABLE";

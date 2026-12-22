@@ -97,7 +97,7 @@ export function LocalSecurityLogsView() {
   if (access.needsLogin) {
     return (
       <Card>
-        <p>로컬 로그를 보려면 로그인해 주세요.</p>
+        <p>로그를 보려면 로그인해 주세요.</p>
         <button type="button" onClick={() => openAuth("login")} className={`mt-3 ${buttonClass}`}>로그인</button>
       </Card>
     );
@@ -172,11 +172,11 @@ export function LocalSecurityLogsView() {
         <form onSubmit={search} className="flex flex-wrap items-end gap-3">
           <fieldset className="w-full min-w-0">
             <legend className="mb-1 text-xs text-(--wn-muted)">조회 영역</legend>
-            <div className="inline-flex flex-wrap gap-1 rounded-lg border border-(--wn-line) bg-(--wn-cream)/60 p-1">
+            <div className="wn-card-surface inline-flex flex-wrap gap-1 border border-(--wn-line) bg-(--wn-cream)/60 p-1">
               {availableAreas.map((option) => (
                 <label key={option} className="relative">
                   <input className="peer sr-only" type="radio" name="log-area" value={option} checked={area === option} onChange={() => changeArea(option)} />
-                  <span className="block rounded-md px-3 py-1.5 text-center text-sm font-medium text-(--wn-ink) peer-checked:bg-(--wn-navy) peer-checked:font-semibold peer-checked:text-white peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-(--wn-peri)">
+                  <span className="wn-card-surface block px-3 py-1.5 text-center text-sm font-medium text-(--wn-ink) peer-checked:bg-(--wn-navy) peer-checked:font-semibold peer-checked:text-white peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-(--wn-peri)">
                     {areaLabel[option]}
                   </span>
                 </label>
@@ -234,7 +234,7 @@ export function LocalSecurityLogsView() {
       {logs.isPending ? <Card><p role="status">{areaLabel[area]} 로그를 불러오고 있습니다.</p></Card> : null}
       {logs.isError ? (
         <Card>
-          <p role="alert">로컬 로그를 불러오지 못했습니다.</p>
+          <p role="alert">로그를 불러오지 못했습니다.</p>
           <button type="button" className={`mt-3 ${buttonClass}`} onClick={() => { void logs.refetch(); }}>다시 불러오기</button>
         </Card>
       ) : null}
@@ -246,7 +246,7 @@ export function LocalSecurityLogsView() {
               <span className="text-xs text-(--wn-muted)">{filters.startDate ? `${filters.startDate} ~ ${filters.endDate} (KST)` : "전체 기간"}</span>
             </div>
             <table className="w-full min-w-[565px] text-left text-sm">
-              <caption className="sr-only">로컬 로그 목록</caption>
+              <caption className="sr-only">로그 목록</caption>
               <thead className="border-b border-(--wn-line) bg-(--wn-cream)/50 text-xs text-(--wn-muted)">
                 <tr>
                   <th scope="col" className="px-3 py-2">발생 시각(KST)</th>

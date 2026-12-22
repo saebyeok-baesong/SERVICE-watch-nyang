@@ -49,11 +49,11 @@ export function groupHomeReports(reports: HomeReport[], basisDay: string | null)
   return { current, earlier };
 }
 
-export function homeReportHref(report: HomeReport) {
+export function homeReportHref(report: Pick<HomeReport, "report_no">) {
   return `/watch/reports/local/${encodeURIComponent(report.report_no)}`;
 }
 
-export function homeReportStatus(report: HomeReport) {
+export function homeReportStatus(report: Pick<HomeReport, "status" | "pending_step" | "kind">) {
   if (report.status === "approval_pending" && report.pending_step) return `${report.pending_step}차 승인 대기`;
   if (report.kind === "daily" && report.status === "approved") return "결재 완료";
   return STATES[report.status] ?? "상태 확인 필요";

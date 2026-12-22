@@ -14,7 +14,7 @@ import { localReadOnlyPreview } from "./readAccess";
 import "../watch.css";
 
 const NAV = [
-  { href: "/watch", label: "홈", match: (p: string) => p === "/watch" },
+  { href: "/watch", label: "종합 현황", match: (p: string) => p === "/watch" },
   { href: "/watch/logs", label: "로그", match: (p: string) => p === "/watch/logs" || p.startsWith("/watch/logs/") },
   { href: "/watch/reports", label: "보고서", match: (p: string) => p.startsWith("/watch/reports") },
   { href: "/watch/settings", label: "설정", match: (p: string) => p.startsWith("/watch/settings"), adminOnly: true },
@@ -38,11 +38,11 @@ export function usePublishReportStatus(value: ReportStatus, note?: string, step?
 }
 
 // 메뉴 화면(홈·로그·보고서·설정)은 제목을 헤더 왼쪽에 둔다
-const HEADER_TITLES: Record<string, { title: string; sub: string }> = {
-  "/watch/home1-1": { title: "홈1-1", sub: "로컬 가상 데이터" },
-  "/watch/home2": { title: "홈2", sub: `${REPORT_DATE} (KST) · 대시보드 구성안 시안` },
-  "/watch/home3": { title: "홈3", sub: "로컬 가상 데이터 · 대시보드 구성안" },
-  "/watch/logs": { title: "로그", sub: "로컬 로그 · 시각은 한국 시간으로 표시" },
+const HEADER_TITLES: Record<string, { title: string; sub?: string }> = {
+  "/watch/home1-1": { title: "홈1-1" },
+  "/watch/home2": { title: "홈2", sub: `${REPORT_DATE} (KST)` },
+  "/watch/home3": { title: "홈3" },
+  "/watch/logs": { title: "로그", sub: "시각은 한국 시간으로 표시" },
   "/watch/reports": { title: "보고서", sub: "승인된 보고서만 전달됩니다" },
   "/watch/settings": { title: "설정", sub: "관리자만 볼 수 있습니다. 바꾼 내용은 모두 기록에 남습니다" },
 };
@@ -51,8 +51,8 @@ const HEADER_TITLES: Record<string, { title: string; sub: string }> = {
 const KIND_NAME: Record<string, string> = { 일일: "일일 종합 보고서", 긴급: "긴급 장애 조치 보고서" };
 
 
-function reportHeader(pathname: string): { title: string; sub: string; status: ReportStatus | null; step?: number; doc?: { id: string; version: number; rest: string } } | null {
-  if (pathname.startsWith("/watch/reports/local/")) return { title: "보고서 상세 조회", sub: "로컬 DB", status: null };
+function reportHeader(pathname: string): { title: string; sub?: string; status: ReportStatus | null; step?: number; doc?: { id: string; version: number; rest: string } } | null {
+  if (pathname.startsWith("/watch/reports/local/")) return { title: "보고서 상세 조회", status: null };
   const m = pathname.match(/^\/watch\/reports\/([^/]+)(\/read)?$/);
   if (!m) return null;
   const row = REPORTS.find((r) => r.report_id === decodeURIComponent(m[1]));
@@ -70,7 +70,7 @@ function HeaderBar({ name }: { name?: string }) {
   const basisDay = collection.data?.basis_date;
   const basisLabel = basisDay ? `집계 기준일 ${basisDay} (KST)` : collection.isPending
     ? "집계 기준일 확인 중" : collection.isError ? "집계 기준일 확인 실패" : "조회 완료된 데이터 없음";
-  const head: { title: string; sub: string; status?: ReportStatus | null; step?: number; doc?: { id: string; version: number; rest: string } } | null = pathname === "/watch"
+  const head: { title: string; sub?: string; status?: ReportStatus | null; step?: number; doc?: { id: string; version: number; rest: string } } | null = pathname === "/watch"
     ? { title: "홈", sub: basisLabel }
     : HEADER_TITLES[pathname] ?? reportHeader(pathname);
   // 상세 화면이 알려 준 현재 상태(승인·반려 직후)가 있으면 그것을, 없으면 목록의 상태를 쓴다
@@ -81,7 +81,7 @@ function HeaderBar({ name }: { name?: string }) {
       {head ? (
         <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
           <h1 className="text-xl font-bold">{head.title}</h1>
-          <span className="text-sm text-(--wn-muted)">{head.doc && mine?.version !== undefined ? `${docNo(head.doc.id, mine.version)}${head.doc.rest}` : head.sub}</span>
+          {head.sub ? <span className="text-sm text-(--wn-muted)">{head.doc && mine?.version !== undefined ? `${docNo(head.doc.id, mine.version)}${head.doc.rest}` : head.sub}</span> : null}
           {status ? (
             <span className={`text-sm font-bold ${STATUS_COLOR[status]}`} aria-label="보고서 상태">
               {mine?.step && status === "승인 대기" ? `${mine.step}차 ` : !mine && head?.step && status === "승인 대기" ? `${head.step}차 ` : ""}
@@ -91,9 +91,7 @@ function HeaderBar({ name }: { name?: string }) {
           ) : null}
         </div>
       ) : null}
-      <div className="ml-auto flex shrink-0 items-center gap-3 whitespace-nowrap">
-        {localReadOnlyPreview ? <span className="text-xs text-(--wn-muted)">로컬 테스트 · 조회 전용</span> : name ? <>
-        {pathname !== "/watch" ? <span className="hidden text-xs text-(--wn-muted) xl:inline">{pathname === "/watch/home3" ? "가상 데이터 · 로컬 DB 기반" : "가상 데이터 · 백엔드 미연결"}</span> : null}
+      {!localReadOnlyPreview && name ? <div className="ml-auto flex shrink-0 items-center gap-3 whitespace-nowrap">
         <span className="font-medium" aria-label="로그인한 사용자">{name}</span>
         <button
           type="button"
@@ -103,8 +101,7 @@ function HeaderBar({ name }: { name?: string }) {
         >
           로그아웃
         </button>
-        </> : null}
-      </div>
+      </div> : null}
     </div>
   );
 }
@@ -144,10 +141,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
             );
           })}
         </nav>
-        <div className="hidden px-4 py-6 text-xs text-(--wn-cream)/60 md:mt-auto md:block">
-          {localReadOnlyPreview ? <p>역할: {ROLES.find((r) => r.v === role)!.l}</p> : null}
-          <p className="mt-1">가상 데이터</p>
-        </div>
+        {localReadOnlyPreview ? <div className="hidden px-4 py-6 text-xs text-(--wn-cream)/60 md:mt-auto md:block">
+          <p>역할: {ROLES.find((r) => r.v === role)!.l}</p>
+        </div> : null}
       </aside>
       <main className="min-w-0 flex-1 px-4 py-6 md:px-8">
         <HeaderBar name={isAuthenticated ? user?.name : undefined} />

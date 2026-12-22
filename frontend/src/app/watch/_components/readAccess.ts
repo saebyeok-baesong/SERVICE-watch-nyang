@@ -27,3 +27,13 @@ export async function readWatch<T>(path: string, options: AxiosRequestConfig): P
     : await api.get<T>(`/watch-demo${path}`, options);
   return result.data;
 }
+
+export async function writeWatch<T>(path: string, command: object): Promise<T> {
+  if (localReadOnlyPreview) {
+    return (await axios.post<T>(`/api/watch-demo${path}`, command)).data;
+  }
+  // The logged-in server determines the actor from the authenticated account.
+  const payload = { ...command } as Record<string, unknown>;
+  delete payload.actor;
+  return (await api.post<T>(`/watch-demo${path}`, payload)).data;
+}

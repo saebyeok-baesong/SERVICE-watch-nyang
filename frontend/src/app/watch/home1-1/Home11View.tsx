@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useAuthDialog } from "@/meerkit";
-import { localReadOnlyPreview, readWatch, useWatchReadAccess } from "../_components/readAccess";
+import { readWatch, useWatchReadAccess } from "../_components/readAccess";
 import { IncidentColumns } from "../_components/IncidentColumns";
 import { PreviewBar } from "../_components/PreviewBar";
 import { Card, Pill, useRole } from "../_components/Shell";
@@ -68,8 +68,7 @@ export function Home11View() {
   return <>
     <PreviewBar>
       {ROLES.map((r) => <button key={r.v} type="button" aria-pressed={role === r.v} onClick={() => pick(r.v)} className={`rounded border px-3 py-1 ${role === r.v ? "border-(--wn-navy) bg-(--wn-navy) text-(--wn-cream)" : "border-(--wn-line) bg-white text-(--wn-ink)"}`}>{r.l}</button>)}
-      <span>{localReadOnlyPreview ? "가상 보고서 · 로컬 테스트" : "(실제 보고서 조회 권한은 로그인 계정 기준)"}</span>
-      {data?.report_date ? <span className="ml-auto">{data.report_date} KST · 로컬 가상 데이터</span> : null}
+      {data?.report_date ? <span className="ml-auto">{data.report_date} KST</span> : null}
     </PreviewBar>
     {source.isError ? <div role="alert" className="mb-4 wn-card-surface border border-(--wn-line) bg-white p-3 text-sm">가상 로그를 불러오지 못했습니다. 로컬 DB와 서버를 확인해 주세요. <button type="button" onClick={() => { void source.refetch(); }} className="text-(--wn-navy) underline">다시 불러오기</button></div> : null}
     <div className="mb-4 grid gap-4 lg:grid-cols-3">
@@ -91,7 +90,7 @@ export function Home11View() {
       </ul></Card>
     </div>
     <div className="mb-4 space-y-4">
-      <Card><h2 className="mb-1 text-base font-semibold">보고서 진행 상태</h2><p className="mb-3 text-xs text-(--wn-muted)">{localReadOnlyPreview ? "로컬 보고서 DB · 가상 보고서" : "로컬 보고서 DB · 로그인 계정으로 조회 가능한 보고서"}</p>
+      <Card><h2 className="mb-3 text-base font-semibold">보고서 진행 상태</h2>
         {access.isLoading ? <p role="status" className="text-sm text-(--wn-muted)">로그인 상태 확인 중</p> : access.needsLogin ? <div><p className="text-sm text-(--wn-muted)">보고서 상태는 로그인 후 확인할 수 있습니다. 역할 미리보기는 실제 권한과 별개입니다.</p><button type="button" onClick={() => openAuth("login")} className="mt-2 rounded border border-(--wn-line) px-3 py-1 text-sm">로그인</button></div> : access.accountUnavailable ? <p role="alert" className="text-sm">계정 정보를 확인할 수 없습니다.</p> : reports.isLoading ? <p role="status" className="text-sm">보고서 상태를 불러오고 있습니다.</p> : reports.isError ? <div role="alert" className="text-sm">보고서를 불러오지 못했습니다. <button type="button" onClick={() => { void reports.refetch(); }} className="text-(--wn-navy) underline">다시 불러오기</button></div> : !reportRows?.length ? <p className="text-sm text-(--wn-muted)">조회할 수 있는 보고서가 없습니다.</p> : <ul className="space-y-3">{reportRows.map((r) => {
           const cur = STEPS.indexOf(r.status);
           return <li key={r.report_no}><div className="flex flex-wrap items-center justify-between gap-1"><Link href={`/watch/reports/local/${encodeURIComponent(r.report_no)}`} className="text-sm font-medium text-(--wn-navy) underline-offset-2 hover:underline">{r.title}</Link><span className="text-xs text-(--wn-muted)">{r.kind === "daily" ? "일일" : "긴급"}{r.report_stage ? ` · ${REPORT_STAGES[r.report_stage] ?? r.report_stage}` : ""} · {r.report_no}-{String(r.revision_no).padStart(3, "0")}</span></div><ol className="mt-1.5 flex gap-1" aria-label={`${r.title} 진행 단계`}>{STEPS.map((s, i) => <li key={s} aria-current={i === cur ? "step" : undefined} className={`flex-1 rounded px-1 py-1 text-center text-[11px] ${cur < 0 ? "bg-(--wn-ink)/8 text-(--wn-muted)" : i < cur ? "bg-(--wn-peri)/30 text-(--wn-navy)" : i === cur ? "bg-(--wn-navy) font-medium text-(--wn-cream)" : "bg-(--wn-ink)/8 text-(--wn-muted)"}`}>{REPORT_STATES[s]}</li>)}</ol><p className={`mt-1 text-xs ${r.status === "rejected" ? "text-(--wn-danger)" : "text-(--wn-muted)"}`}>현재 상태: {r.status === "approval_pending" && r.pending_step ? `${r.pending_step}차 ` : ""}{REPORT_STATES[r.status] ?? "확인 필요"}</p></li>;

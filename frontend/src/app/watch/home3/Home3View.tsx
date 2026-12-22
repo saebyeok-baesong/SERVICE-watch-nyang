@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Activity, ArrowRight, CheckCircle2, Database, FileText, RefreshCw, ShieldCheck } from "lucide-react";
 
 import { useAuthDialog } from "@/meerkit";
-import { localReadOnlyPreview, readWatch, useWatchReadAccess } from "../_components/readAccess";
+import { readWatch, useWatchReadAccess } from "../_components/readAccess";
 
 import { IncidentColumns } from "../_components/IncidentColumns";
 import { PreviewBar } from "../_components/PreviewBar";
@@ -84,12 +84,12 @@ export function Home3View() {
         <div className="ml-auto flex gap-3"><Link href="/watch" className="underline underline-offset-4">홈1</Link><Link href="/watch/home2" className="underline underline-offset-4">홈2</Link></div>
       </PreviewBar>
 
-      {loading ? <div role="status" className={`${surface} p-8 text-sm text-(--wn-muted)`}>로컬 가상 데이터를 불러오고 있습니다.</div> : null}
+      {loading ? <div role="status" className={`${surface} p-8 text-sm text-(--wn-muted)`}>집계를 불러오고 있습니다.</div> : null}
       {error ? <div role="alert" className={`${surface} p-6`}><p className="font-semibold">가상 데이터를 불러오지 못했습니다.</p><p className="mt-1 text-sm text-(--wn-muted)">로컬 백엔드와 가상 데이터 DB가 실행 중인지 확인해 주세요. 데이터가 없다는 뜻은 아닙니다.</p><button type="button" onClick={() => { void refetch(); }} className="mt-3 rounded-md border border-(--wn-line) px-3 py-2 text-sm"><RefreshCw className="mr-2 inline size-4" />다시 불러오기</button></div> : null}
       {!loading && data && !data.report_date ? <div className={`${surface} p-6 text-sm text-(--wn-muted)`}>표시할 가상 집계 데이터가 없습니다.</div> : null}
       {!loading && data?.report_date ? <>
         <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
-          <div><p className="text-xs font-semibold tracking-[.14em] text-[#817a72]">DAILY OVERVIEW</p><h2 className="mt-1 text-2xl font-semibold tracking-tight text-(--wn-ink)">{data.report_date} 운영 현황</h2><p className="mt-1 text-sm text-(--wn-muted)">한국 시간 00:00–24:00 · 저장된 가상 데이터 기준</p></div>
+          <div><h2 className="text-2xl font-semibold tracking-tight text-(--wn-ink)">{data.report_date} 운영 현황</h2><p className="mt-1 text-sm text-(--wn-muted)">한국 시간 00:00–24:00</p></div>
           <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium ${statusAll ? "bg-[#e8f2ec] text-[#2f7656]" : "bg-[#fff0dd] text-[#8d5d20]"}`}><span className={`size-1.5 rounded-full ${statusAll ? "bg-[#38865f]" : "bg-[#c68a35]"}`} />{statusAll ? "4개 영역 수집 완료" : "수집 상태 확인 필요"}</span>
         </div>
 
@@ -97,7 +97,7 @@ export function Home3View() {
           <Stat icon={<Activity className="size-4" />} label="전체 요청" value={numberOf(metric("application", "request_count"))} unit="건" detail="가상 요청 로그 기준" />
           <Stat icon={<ShieldCheck className="size-4" />} label="진행 중인 사건" value={String(active)} unit="건" detail={`완료 ${resolved}건`} />
           <Stat icon={<Database className="size-4" />} label="서버 오류율" value={numberOf(metric("application", "http_5xx_rate"), 2)} unit="%" detail={`${numberOf(metric("application", "http_5xx_count"))}건 / ${numberOf(metric("application", "request_count"))}건`} />
-          <Stat icon={<FileText className="size-4" />} label="일일 보고서" value={dailyStatus} unit="" detail={dailyReport ? `${dailyReport.report_no}-${String(dailyReport.revision_no).padStart(3, "0")}` : localReadOnlyPreview ? "해당 날짜 · 가상 보고서" : "해당 날짜 · 조회 권한 범위"} small />
+          <Stat icon={<FileText className="size-4" />} label="일일 보고서" value={dailyStatus} unit="" detail={dailyReport ? `${dailyReport.report_no}-${String(dailyReport.revision_no).padStart(3, "0")}` : "해당 날짜 기준"} small />
         </div>
 
         <div className="mb-5 grid items-start gap-4 xl:grid-cols-[minmax(0,1.45fr)_minmax(300px,1fr)]">
@@ -124,7 +124,6 @@ export function Home3View() {
             <ul className="mt-4 divide-y divide-[#f0eae3]">
               {data.collections.filter((c) => c.category !== "audit" || admin || role === "security").map((c) => <li key={c.category} className="flex items-center gap-3 py-3 text-sm"><span className="w-14 font-medium">{COL_LABEL[c.category] ?? c.category}</span><span className={`text-xs ${c.status === "complete" ? "text-[#2f7656]" : "text-[#a8671a]"}`}>{COLL_STATE[c.status] ?? "확인 필요"}</span><span className="ml-auto text-xs tabular-nums text-(--wn-muted)">{timeKst(c.last_received_at)}</span></li>)}
             </ul>
-            <p className="mt-2 text-xs leading-relaxed text-(--wn-muted)">수신 시각과 수집 상태는 가상 데이터입니다.</p>
           </section>
         </div>
 
@@ -152,11 +151,10 @@ export function Home3View() {
       </> : null}
       <section className={`${surface} mt-4 p-5 sm:p-6`} aria-label="보고서 진행 상태">
         <div className="flex flex-wrap items-start justify-between gap-2">
-          <div><div className="flex items-center gap-2"><CheckCircle2 className="size-4 text-[#849489]" /><h3 className="text-base font-semibold">보고서 진행 상태</h3></div><p className="mt-1 text-xs text-(--wn-muted)">{localReadOnlyPreview ? "로컬 보고서 DB · 가상 보고서" : "로컬 보고서 DB · 로그인 계정의 조회 범위"}</p></div>
+          <div className="flex items-center gap-2"><CheckCircle2 className="size-4 text-[#849489]" /><h3 className="text-base font-semibold">보고서 진행 상태</h3></div>
           {canShowReports && reports.data ? <span className="text-xs text-(--wn-muted)">{reports.data.reports.length}건</span> : null}
         </div>
         {access.isLoading ? <p className="mt-4 text-sm text-(--wn-muted)">로그인 상태를 확인하고 있습니다.</p> : access.needsLogin ? <div className="mt-4"><p className="text-sm text-(--wn-muted)">보고서 상태는 로그인 후 확인할 수 있습니다. 위의 역할 미리보기와 실제 권한은 별개입니다.</p><button type="button" onClick={() => openAuth("login")} className="mt-3 rounded-md border border-(--wn-line) px-3 py-1.5 text-sm font-medium text-(--wn-navy)">로그인</button></div> : access.accountUnavailable ? <p role="alert" className="mt-4 text-sm text-(--wn-danger)">계정 정보를 확인할 수 없습니다. 다시 로그인해 주세요.</p> : reports.isLoading ? <p role="status" className="mt-4 text-sm text-(--wn-muted)">보고서 상태를 불러오고 있습니다.</p> : reports.isError ? <div role="alert" className="mt-4"><p className="text-sm text-(--wn-danger)">보고서 상태를 불러오지 못했습니다. 데이터가 없다는 뜻은 아닙니다.</p><button type="button" onClick={() => { void reports.refetch(); }} className="mt-2 text-sm text-(--wn-navy) underline">다시 불러오기</button></div> : !reports.data?.reports.length ? <p className="mt-4 text-sm text-(--wn-muted)">조회할 수 있는 보고서가 없습니다.</p> : <ul className="mt-3 divide-y divide-[#f0eae3]">{reports.data.reports.map((report) => <li key={report.report_no} className="flex flex-wrap items-center justify-between gap-3 py-3"><div className="min-w-0"><Link href={`/watch/reports/local/${encodeURIComponent(report.report_no)}`} className="text-sm font-medium text-(--wn-navy) underline-offset-4 hover:underline">{report.title}</Link><p className="mt-1 text-xs text-(--wn-muted)">{report.kind === "daily" ? "일일" : "긴급"}{report.report_stage ? ` · ${REPORT_STAGE[report.report_stage] ?? report.report_stage}` : ""} · {report.report_no}-{String(report.revision_no).padStart(3, "0")}</p></div><span className={`text-sm font-semibold ${report.status === "rejected" ? "text-(--wn-danger)" : report.status === "delivered" ? "text-(--wn-ok)" : "text-(--wn-navy)"}`}>{report.status === "approval_pending" && report.pending_step ? `${report.pending_step}차 ` : ""}{REPORT_STATE[report.status] ?? "상태 확인"}</span></li>)}</ul>}
-        <p className="mt-3 text-xs text-(--wn-muted)">보고서를 선택하면 로컬 DB 본문과 근거를 볼 수 있습니다. 승인·발송은 아직 연결되지 않았습니다.</p>
         <Link href="/watch/reports" className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-(--wn-navy) underline-offset-4 hover:underline">기존 보고서 화면 예시 <ArrowRight className="size-3.5" /></Link>
       </section>
     </div>

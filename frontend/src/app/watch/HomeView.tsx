@@ -11,7 +11,7 @@ import { PreviewBar } from "./_components/PreviewBar";
 import { localReadOnlyPreview, readWatch, useWatchReadAccess } from "./_components/readAccess";
 import { useRole } from "./_components/Shell";
 import { ROLES, ROLE_AREA, docNo, type Role } from "./_data";
-import { isHomeDatabaseUnavailable, useHomeCollectionOverview, type HomeIncident, type HomeIncidents, type HomeMetricComparison, type MetricValue } from "./homeData";
+import { isHomeDatabaseUnavailable, metricText, OPERATING_METRICS, useHomeCollectionOverview, useOperatingMetricComparison, type HomeIncident, type HomeIncidents } from "./homeData";
 import { groupHomeReports, HomeReportProgress, homeReportHref, homeReportStatus, homeReportTitle, type HomeReport } from "./HomeReports";
 
 const COLLECTION_TARGETS = [
@@ -35,20 +35,6 @@ const receivedKst = new Intl.DateTimeFormat("ko-KR", {
 const INCIDENT_AREA = { security: "보안", infrastructure: "인프라" } as const;
 const INCIDENT_STATUS = { investigating: "조사 중", mitigating: "조치 중", resolved: "복구 완료", closed: "종결" } as const;
 const INCIDENT_SEVERITY: Record<string, string> = { critical: "심각", high: "높음", medium: "보통", low: "낮음" };
-const HOME_METRICS = [
-  { key: "request_count", name: "전체 요청 수", unit: "건" },
-  { key: "http_5xx_rate", name: "서버 오류율 (5xx)", unit: "%" },
-  { key: "login_failure_count", name: "로그인 실패", unit: "건", security: true },
-] as const;
-
-function metricText(value: MetricValue | undefined, unit: "건" | "%") {
-  if (value == null) return null;
-  const number = Number(value);
-  if (!Number.isFinite(number)) return null;
-  const precision = unit === "%" ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : undefined;
-  return number.toLocaleString("ko-KR", precision) + unit;
-}
-
 const outlineButton = "rounded border border-(--wn-line) bg-white px-3 py-1 text-xs text-(--wn-navy) hover:bg-(--wn-paper)";
 const textLink = "text-(--wn-navy) underline underline-offset-2";
 const summaryItem = "min-w-0 px-4 py-3";
@@ -73,22 +59,7 @@ export function HomeView() {
     retry: false,
     refetchInterval: 30_000,
   });
-  const metrics = useQuery({
-    queryKey: ["watch", "home3", "metrics", basisDay],
-    queryFn: async ({ signal }) => {
-      const result = await readWatch<HomeMetricComparison>("/home3", {
-        signal,
-        params: { metrics_date: basisDay },
-      });
-      if (!Array.isArray(result.metrics) || !Array.isArray(result.previous_metrics)) {
-        throw new Error("운영 지표 비교 결과가 없습니다.");
-      }
-      return result;
-    },
-    enabled: basisDay !== null,
-    retry: false,
-    refetchInterval: query => isHomeDatabaseUnavailable(query.state.error) ? 30_000 : false,
-  });
+  const metrics = useOperatingMetricComparison(basisDay);
   const incidents = useQuery({
     queryKey: ["watch", "home3", "incidents", basisDay, access.scope],
     queryFn: async ({ signal }) => {
@@ -322,7 +293,7 @@ export function HomeView() {
           <h2 id="home-metrics-title" className="mb-2 text-base font-semibold">운영 지표</h2>
           {metricsData ? (
             <dl className="flex flex-wrap gap-x-4 gap-y-2">
-              {HOME_METRICS.filter(metric => !("security" in metric) || role === "admin" || role === "security").map(metric => {
+              {OPERATING_METRICS.filter(metric => !("security" in metric) || role === "admin" || role === "security").map(metric => {
                 const currentMetric = metricsData.metrics.find(row => row.metric_name === metric.key && row.status === "available");
                 const previousMetric = metricsData.previous_metrics.find(row => row.metric_name === metric.key && row.status === "available");
                 const value = metricText(currentMetric?.value, metric.unit);
