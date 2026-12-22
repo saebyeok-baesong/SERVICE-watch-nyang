@@ -12,6 +12,11 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
+from app.audit.ops_ingest import (
+    OpsIngestClient,
+    build_common_event_v1,
+    resolve_ops_events_url,
+)
 from app.core.exceptions import register_exception_handlers
 from app.features.watch.replay_cli import (
     build_demo_severity_events,
@@ -43,10 +48,12 @@ def _make_service(
     *,
     webhook_url: str = "http://maemusae.local/webhooks/watchnyang",
     secret: str = "test-webhook-secret",
+    ops_ingest_client: OpsIngestClient | None = None,
 ) -> tuple[WatchAlertService, RecordingWebhookNotifier]:
     registry = WebhookRegistry(default_url=webhook_url, default_secret=secret)
     notifier = RecordingWebhookNotifier()
-    return WatchAlertService(registry=registry, notifier=notifier), notifier
+    ops_client = ops_ingest_client or OpsIngestClient(url="", token="")
+    return WatchAlertService(registry=registry, notifier=notifier, ops_ingest_client=ops_client), notifier
 
 
 def _login_failed(
@@ -664,3 +671,174 @@ def test_demo_severity_events_cover_all_four_severities():
         sevs.append(res.severity)
     assert sevs == ["P1", "P2", "P3", "P4"]
     assert len(notifier.sent) == 4
+
+
+def _collect_key_paths(obj: object, prefix: str = "") -> set[str]:
+    if not isinstance(obj, dict):
+        return set()
+    paths: set[str] = set()
+    for k, v in obj.items():
+        path = f"{prefix}.{k}" if prefix else k
+        paths.add(path)
+        paths |= _collect_key_paths(v, path)
+    return paths
+
+
+def test_ops_ingest_client_posts_common_event_v1_with_bearer_token():
+    received: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        received.append(request)
+        return httpx.Response(200, json={"stored": 1, "received": 1, "opened": ["INC-20261218-001"]})
+
+    assert (
+        resolve_ops_events_url("http://ops-api.watchnyang.svc.cluster.local:8000")
+        == "http://ops-api.watchnyang.svc.cluster.local:8000/api/v1/events"
+    )
+    assert (
+        resolve_ops_events_url("http://ops-api.watchnyang.svc.cluster.local:8000/api/v1/events")
+        == "http://ops-api.watchnyang.svc.cluster.local:8000/api/v1/events"
+    )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    ops_client = OpsIngestClient(
+        url="http://ops-api.watchnyang.svc.cluster.local:8000/api/v1/events",
+        token="test-ops-ingest-token",
+        client=client,
+    )
+    svc, notifier = _make_service(ops_ingest_client=ops_client)
+
+    ev = SecurityEventIn(
+        event_id="evt-ops-ingest-1",
+        timestamp=datetime(2026, 12, 18, 4, 0, 0, tzinfo=UTC),
+        service_id="maemusae",
+        category="llm",
+        event_name="llm.output_blocked",
+        level="CRITICAL",
+        outcome="blocked",
+        policy_action="Block",
+        actor=EventActor(ref="usr_tok_ops_test"),
+        ip=EventIP(ref="ip_tok_ops_test", is_known_ip=False),
+        resource=EventResource(type="LLM", ref="res_tok_llm_1", criticality="high"),
+        error=EventError(code="PII_LEAK_DETECTED"),
+    )
+    res = svc.ingest_event(ev)
+
+    assert res.rule_id == "LLM-03"
+    assert res.severity == "P1"
+    assert res.ops_ingest.attempted is True
+    assert res.ops_ingest.delivered is True
+    assert res.ops_ingest.status_code == 200
+    assert res.ops_ingest.stored == 1
+    assert res.ops_ingest.opened == ["INC-20261218-001"]
+    assert res.webhook.delivered is True
+    assert len(notifier.sent) == 1
+    assert len(received) == 1
+
+    req = received[0]
+    assert str(req.url) == "http://ops-api.watchnyang.svc.cluster.local:8000/api/v1/events"
+    assert req.headers["Authorization"] == "Bearer test-ops-ingest-token"
+    assert req.headers["Content-Type"].startswith("application/json")
+
+    body = json.loads(req.content.decode("utf-8"))
+    assert "events" in body and len(body["events"]) == 1
+    sent_ev = body["events"][0]["event"]
+
+    assert sent_ev["schema_version"] == "1.0"
+    assert sent_ev["service"] == "maemusae-api"
+    assert sent_ev["category"] == "security"
+    assert sent_ev["level"] == "FATAL"
+    assert sent_ev["outcome"] == "failure"
+    assert sent_ev["timestamp"] == "2026-12-18T04:00:00.000Z"
+    assert sent_ev["security"]["rule_id"] == "LLM-03"
+    assert sent_ev["actor"]["ref"].startswith("usr_v1_") and len(sent_ev["actor"]["ref"]) == len("usr_v1_") + 64
+    assert sent_ev["security"]["ip_ref"].startswith("ip_v1_") and len(sent_ev["security"]["ip_ref"]) == len("ip_v1_") + 64
+    assert sent_ev["security"]["resource_ref"].startswith("res_v1_")
+
+    # SPEC 공통 이벤트 1.0 고정 키 트리(71개) 및 스키마 대조
+    spec_fixture = (
+        Path(__file__).resolve().parents[4]
+        / "SPEC-watch-nyang"
+        / "fixtures"
+        / "events"
+        / "valid"
+        / "security-auth-login-failed.json"
+    )
+    if spec_fixture.exists():
+        sample = json.loads(spec_fixture.read_text(encoding="utf-8"))
+        assert _collect_key_paths(sent_ev) == _collect_key_paths(sample)
+
+    # 동일 event_id 중복 입력 시 통합 API로 재전송하지 않음
+    dup = svc.ingest_event(ev)
+    assert dup.duplicate is True
+    assert dup.ops_ingest.attempted is False
+    assert dup.ops_ingest.skipped_reason == "DUPLICATE_EVENT_ID"
+    assert len(received) == 1
+
+
+def test_ops_ingest_failure_does_not_break_evaluation_or_webhook():
+    def failing_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, json={"detail": "ops-api temporarily unavailable"})
+
+    client = httpx.Client(transport=httpx.MockTransport(failing_handler))
+    ops_client = OpsIngestClient(
+        url="http://ops-api.watchnyang.svc.cluster.local:8000",
+        token="test-token",
+        client=client,
+    )
+    svc, notifier = _make_service(ops_ingest_client=ops_client)
+
+    res = svc.ingest_event(
+        SecurityEventIn(
+            event_id="evt-ops-fail-1",
+            timestamp=datetime(2026, 12, 18, 4, 0, 0, tzinfo=UTC),
+            service_id="maemusae",
+            event_name="report.delivery_blocked",
+            outcome="blocked",
+            policy_action="Block",
+            actor=EventActor(ref="usr_tok_fail"),
+            error=EventError(code="HASH_MISMATCH"),
+        )
+    )
+    assert res.rule_id == "RPT-01"
+    assert res.severity == "P1"
+    assert res.ops_ingest.attempted is True
+    assert res.ops_ingest.delivered is False
+    assert res.ops_ingest.status_code == 503
+    assert res.ops_ingest.error == "HTTP 503"
+    # 통합 API 전송 실패와 무관하게 Webhook 알림은 정상 동작
+    assert res.webhook.delivered is True
+    assert len(notifier.sent) == 1
+
+
+def test_build_common_event_v1_matches_ops_a01_and_a03_detection_contract():
+    a01 = build_common_event_v1(
+        event_name="auth.login_failed",
+        occurred_at=datetime(2026, 12, 18, 5, 0, 0, tzinfo=UTC),
+        category="security",
+        level="WARN",
+        outcome="failure",
+        error_code="ACCOUNT_LOCKED",
+        rule_id="A-01",
+        subject_ref="login_v1_" + "a" * 64,
+        ip_ref="ip_v1_" + "b" * 64,
+        failed_count=5,
+        lock_threshold=5,
+    )
+    assert a01["security"]["rule_id"] == "A-01"
+    assert a01["security"]["failed_count"] == a01["security"]["lock_threshold"] == 5
+    assert a01["security"]["subject_ref"] == "login_v1_" + "a" * 64
+
+    a03 = build_common_event_v1(
+        event_name="auth.refresh_reused",
+        occurred_at=datetime(2026, 12, 18, 5, 1, 0, tzinfo=UTC),
+        category="security",
+        level="ERROR",
+        outcome="failure",
+        actor_ref="usr_v1_" + "c" * 64,
+        rule_id="A-03",
+        revoked_count=3,
+    )
+    assert a03["security"]["rule_id"] == "A-03"
+    assert a03["security"]["revoked_count"] == 3
+    assert a03["actor"]["ref"] == "usr_v1_" + "c" * 64

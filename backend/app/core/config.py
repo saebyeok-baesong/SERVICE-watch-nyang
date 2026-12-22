@@ -70,6 +70,13 @@ class Settings(BaseSettings):
     discord_bot_token: str = ""
     discord_security_channel_id: str = ""
 
+    # 통합 API(ops-api) 보안 이벤트 전송 설정 (SPEC contracts/service-ingest.md)
+    # 기본 URL 또는 /api/v1/events 풀 URL 모두 허용 (예: http://ops-api.watchnyang.svc.cluster.local:8000)
+    ops_ingest_url: str = ""
+    ops_ingest_token: str = ""
+    ops_ingest_service: str = "maemusae-api"  # ops-api Caller(maemusae)에 바인딩된 service 이름
+    ops_ingest_timeout_seconds: float = 2.0
+
     # 관리자 시드 계정 (uv run python -m app.users.seed). 로컬은 .env, 운영은 seed-admin 워크플로
     seed_admin_user_id: str = "admin"
     seed_admin_email: str = "admin@example.com"

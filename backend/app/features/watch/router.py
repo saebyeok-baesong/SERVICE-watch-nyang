@@ -30,7 +30,7 @@ def get_ruleset() -> dict:
     "/events",
     response_model=RuleEvaluationResult,
     status_code=status.HTTP_200_OK,
-    summary="단건 보안 로그 유입 → 룰셋 임계값 평가 → 서비스 Webhook 알림 발송",
+    summary="단건 보안 로그 유입 → 룰셋 임계값 평가 → 통합 API 전송 · Webhook 알림 발송",
 )
 def ingest_security_event(
     event: SecurityEventIn,

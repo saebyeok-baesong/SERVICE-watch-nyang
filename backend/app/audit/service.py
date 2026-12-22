@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.audit.models import AuditChainHead, AuditLog
+from app.audit.ops_ingest import build_common_event_v1, enqueue_ops_event
 from app.core.config import settings
 from app.core.request_context import get_client_ip, get_request_id
 
@@ -138,4 +139,39 @@ def record_event(
     else:
         db.flush()
     audit_logger.info(event_name, extra={"audit_event": payload})
+
+    meta = detail_meta or {}
+    failed_count = meta.get("failed_count") if isinstance(meta.get("failed_count"), int) else meta.get("attempts")
+    lock_threshold = (
+        settings.login_lock_max_attempts
+        if event_name == "auth.login_failed" and settings.login_lock_max_attempts > 0 and (failed_count is not None or rule_id == "A-01")
+        else None
+    )
+    enqueue_ops_event(
+        build_common_event_v1(
+            event_name=event_name,
+            event_id=event_id_str,
+            occurred_at=now,
+            tenant_id=settings.audit_tenant_id,
+            service=settings.ops_ingest_service,
+            environment=settings.app_env,
+            source="application",
+            category=category,
+            level=level,
+            outcome=outcome,
+            request_id=payload.get("request_id"),
+            incident_id=incident_id,
+            actor_ref=actor_ref,
+            error_code=error_code,
+            rule_id=rule_id,
+            subject_ref=payload["subject"]["login_ref"] if "subject" in payload else None,
+            ip_ref=ip_ref,
+            session_ref=session_ref,
+            resource_type=resource_type,
+            resource_ref=resource_ref,
+            failed_count=failed_count if isinstance(failed_count, int) else None,
+            lock_threshold=lock_threshold,
+            revoked_count=meta.get("revoked_count") if isinstance(meta.get("revoked_count"), int) else None,
+        )
+    )
     return row

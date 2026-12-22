@@ -163,6 +163,19 @@ class WebhookDeliveryResult(BaseModel):
     skipped_reason: str | None = None
 
 
+class OpsIngestResult(BaseModel):
+    """통합 API(POST /api/v1/events) 보안 이벤트 전송 결과."""
+
+    attempted: bool = False
+    delivered: bool = False
+    target_url: str | None = None
+    status_code: int | None = None
+    stored: int = 0
+    opened: list[str] = Field(default_factory=list)
+    error: str | None = None
+    skipped_reason: str | None = None
+
+
 class ServiceAlertWebhookPayload(BaseModel):
     """대상 서비스로 전송되는 표준 보안 경보 Webhook 페이로드."""
 
@@ -218,6 +231,7 @@ class RuleEvaluationResult(BaseModel):
     evidence_event_ids: list[str] = Field(default_factory=list)
     recommended_actions: list[str] = Field(default_factory=list)
     detail_url: str | None = None
+    ops_ingest: OpsIngestResult = Field(default_factory=OpsIngestResult)
     webhook: WebhookDeliveryResult = Field(default_factory=WebhookDeliveryResult)
 
 
@@ -281,5 +295,6 @@ class BatchIngestResponse(BaseModel):
     total: int
     matched_count: int
     incidents_opened: int
+    ops_ingested: int = 0
     alerts_dispatched: int
     results: list[RuleEvaluationResult]

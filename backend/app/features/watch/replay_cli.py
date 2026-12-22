@@ -25,6 +25,7 @@ from typing import Any
 import httpx
 from dotenv import load_dotenv
 
+from app.audit.ops_ingest import OpsIngestClient
 from app.features.watch.schemas import SecurityEventIn, WebhookTargetUpsert
 from app.features.watch.service import WatchAlertService
 from app.features.watch.webhook import (
@@ -202,6 +203,8 @@ def main() -> None:
     )
     parser.add_argument("--discord-bot-token", default="", help="Discord Bot Token (비우면 DISCORD_BOT_TOKEN 환경변수 사용)")
     parser.add_argument("--discord-channel-id", default="", help="Discord 채널 ID (비우면 DISCORD_SECURITY_CHANNEL_ID 환경변수 사용)")
+    parser.add_argument("--ops-ingest-url", default="", help="통합 API 전송 URL (비우면 OPS_INGEST_URL 환경변수 사용)")
+    parser.add_argument("--ops-ingest-token", default="", help="통합 API Bearer 토큰 (비우면 OPS_INGEST_TOKEN 환경변수 사용)")
     parser.add_argument("--api-url", default="", help="실행 중인 WatchNyang API URL (예: http://localhost:8000/api/watch/events)")
     args = parser.parse_args()
 
@@ -236,6 +239,8 @@ def main() -> None:
     channel_id = (args.discord_channel_id or os.getenv("DISCORD_SECURITY_CHANNEL_ID", "")).strip()
     webhook_url = (args.webhook_url or os.getenv("WATCH_DEFAULT_WEBHOOK_URL", "")).strip()
     discord_username = (args.discord_username or os.getenv("WATCH_DISCORD_USERNAME", "보안로그테스트")).strip()
+    ops_ingest_url = (args.ops_ingest_url or os.getenv("OPS_INGEST_URL", "")).strip()
+    ops_ingest_token = (args.ops_ingest_token or os.getenv("OPS_INGEST_TOKEN", "")).strip()
     explicit_discord_bot = args.discord_bot or bool(args.discord_bot_token or args.discord_channel_id)
     auto_discord_bot = not webhook_url and bool(bot_token and channel_id)
     use_discord_bot = explicit_discord_bot or auto_discord_bot
@@ -246,29 +251,34 @@ def main() -> None:
             default_secret=args.webhook_secret,
         )
         notifier: HttpWebhookNotifier | RecordingWebhookNotifier = RecordingWebhookNotifier()
-    elif use_discord_bot:
-        if not bot_token or not channel_id:
-            raise SystemExit(
-                "DISCORD_BOT_TOKEN과 DISCORD_SECURITY_CHANNEL_ID가 필요합니다 "
-                "(.env에 설정하거나 --discord-bot-token / --discord-channel-id로 전달하세요)."
-            )
-        registry = WebhookRegistry(
-            default_url=discord_channel_url(channel_id),
-            default_secret=bot_token,
-        )
-        notifier = HttpWebhookNotifier(timeout_seconds=10.0, discord_username=discord_username)
-        print(f"[Discord 봇 발송 모드] channel_id={channel_id}")
-    elif webhook_url:
-        registry = WebhookRegistry(default_url=webhook_url, default_secret=args.webhook_secret)
-        notifier = HttpWebhookNotifier(timeout_seconds=10.0, discord_username=discord_username)
-        print(f"[Webhook 발송 모드] username={discord_username}")
+        ops_client = OpsIngestClient(url="", token="")
     else:
-        registry = WebhookRegistry(
-            default_url="http://dry-run.local/webhooks/watchnyang",
-            default_secret=args.webhook_secret,
-        )
-        notifier = RecordingWebhookNotifier()
-    svc = WatchAlertService(registry=registry, notifier=notifier)
+        ops_client = OpsIngestClient(url=ops_ingest_url, token=ops_ingest_token)
+        if ops_client.is_configured:
+            print(f"[통합 API 전송 활성] url={ops_client.target_url}")
+        if use_discord_bot:
+            if not bot_token or not channel_id:
+                raise SystemExit(
+                    "DISCORD_BOT_TOKEN과 DISCORD_SECURITY_CHANNEL_ID가 필요합니다 "
+                    "(.env에 설정하거나 --discord-bot-token / --discord-channel-id로 전달하세요)."
+                )
+            registry = WebhookRegistry(
+                default_url=discord_channel_url(channel_id),
+                default_secret=bot_token,
+            )
+            notifier = HttpWebhookNotifier(timeout_seconds=10.0, discord_username=discord_username)
+            print(f"[Discord 봇 발송 모드] channel_id={channel_id}")
+        elif webhook_url:
+            registry = WebhookRegistry(default_url=webhook_url, default_secret=args.webhook_secret)
+            notifier = HttpWebhookNotifier(timeout_seconds=10.0, discord_username=discord_username)
+            print(f"[Webhook 발송 모드] username={discord_username}")
+        else:
+            registry = WebhookRegistry(
+                default_url="http://dry-run.local/webhooks/watchnyang",
+                default_secret=args.webhook_secret,
+            )
+            notifier = RecordingWebhookNotifier()
+    svc = WatchAlertService(registry=registry, notifier=notifier, ops_ingest_client=ops_client)
 
     # --demo-severities 또는 --notify-severities 지정 시 알림 대상 등급 확장 (예: P1~P4 전체 확인)
     notify_override_raw = args.notify_severities.strip() or ("P1,P2,P3,P4" if args.demo_severities else "")
@@ -296,9 +306,14 @@ def main() -> None:
                 if res.should_notify
                 else (res.alert_suppressed_reason or "-")
             )
+            ops_tag = (
+                f"OPS({'SENT' if res.ops_ingest.delivered else res.ops_ingest.error or res.ops_ingest.skipped_reason})"
+                if res.ops_ingest.attempted
+                else ""
+            )
             print(
                 f"  #{idx:03d} {res.event_name:24s} -> {res.rule_id:7s} {res.severity} "
-                f"counts={res.window_counts} inc={res.incident_id or '-'} {wh_tag}"
+                f"counts={res.window_counts} inc={res.incident_id or '-'} {wh_tag} {ops_tag}".rstrip()
             )
             if args.demo_severities and res.webhook.delivered and not args.dry_run:
                 time.sleep(0.5)
