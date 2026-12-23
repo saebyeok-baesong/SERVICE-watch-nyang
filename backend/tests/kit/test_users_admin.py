@@ -136,7 +136,7 @@ def test_admin_unlocks_locked_user(client, db, make_user, login):
 
 
 def test_non_master_roles_cannot_use_admin_apis(client, make_user, login, db):
-    from app.users import service
+    from app.auth import service
 
     owner = make_user("owner01")
     target = make_user("user01")

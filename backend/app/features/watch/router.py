@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Query, status
 
 from app.core.config import settings
 from app.core.exceptions import ForbiddenError, NotFoundError
+from app.core.principal import ADMIN_ROLE, require_admin, require_role
 from app.features.watch.ruleset import load_default_ruleset
 from app.features.watch.schemas import (
     BatchIngestRequest,
@@ -17,11 +18,15 @@ from app.features.watch.schemas import (
     WebhookTargetView,
 )
 from app.features.watch.service import WatchAlertService, get_watch_service
+from app.features.watch_demo.log_roles import SECURITY_LOG_ROLE
 
 router = APIRouter(prefix="/watch", tags=["watch"])
 
 
-@router.get("/ruleset", summary="WatchNyang v3 기본 룰셋(14종) 조회")
+security_reader = require_role(ADMIN_ROLE, SECURITY_LOG_ROLE)
+
+
+@router.get("/ruleset", dependencies=[Depends(security_reader)], summary="WatchNyang v3 기본 룰셋(14종) 조회")
 def get_ruleset() -> dict:
     return load_default_ruleset()
 
@@ -54,6 +59,7 @@ def ingest_security_events_batch(
 
 @router.get(
     "/incidents",
+    dependencies=[Depends(security_reader)],
     response_model=list[SecurityIncidentView],
     summary="실시간 룰 엔진이 탐지한 보안 사건 목록 조회",
 )
@@ -66,6 +72,7 @@ def list_incidents(
 
 @router.get(
     "/webhooks",
+    dependencies=[Depends(require_admin)],
     response_model=list[WebhookTargetView],
     summary="등록된 감시 대상 서비스 Webhook 목록 조회",
 )
@@ -77,6 +84,7 @@ def list_webhooks(
 
 @router.put(
     "/webhooks/{service_id}",
+    dependencies=[Depends(require_admin)],
     response_model=WebhookTargetView,
     summary="감시 대상 서비스의 알림 수신 Webhook URL 등록/수정",
 )
@@ -90,6 +98,7 @@ def upsert_webhook(
 
 @router.delete(
     "/webhooks/{service_id}",
+    dependencies=[Depends(require_admin)],
     status_code=status.HTTP_204_NO_CONTENT,
     summary="감시 대상 서비스 Webhook 등록 해제",
 )
@@ -103,6 +112,7 @@ def delete_webhook(
 
 @router.post(
     "/state/reset",
+    dependencies=[Depends(require_admin)],
     status_code=status.HTTP_204_NO_CONTENT,
     summary="슬라이딩 윈도우 및 사건 상태 초기화 (로컬·테스트 환경 전용)",
 )
