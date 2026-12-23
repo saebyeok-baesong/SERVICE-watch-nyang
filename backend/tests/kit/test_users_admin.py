@@ -151,7 +151,12 @@ def test_non_master_roles_cannot_use_admin_apis(client, make_user, login, db):
 def test_roles_list(client, make_user, login):
     make_user("user01")
     roles = client.get("/api/users/roles", headers=login("user01")).json()
-    assert [(r["id"], r["name"]) for r in roles] == [(1, "MASTER"), (2, "OWNER"), (3, "VIEWER"), (4, "WRITER")]
+    assert [(r["id"], r["name"]) for r in roles[:4]] == [(1, "MASTER"), (2, "OWNER"), (3, "VIEWER"), (4, "WRITER")]
+    assert len(roles) == 10
+    assert {r["name"] for r in roles[4:]} == {
+        "WATCH_SECURITY", "WATCH_INFRA", "WATCH_REPORT_AUTHOR", "WATCH_REPORT_FIRST", "WATCH_REPORT_FINAL",
+        "WATCH_REPORT_FIRST_FINALIZE",
+    }
 
 
 def test_response_shows_lock_and_active_toggle_clears_it(client, db, make_user, login):
