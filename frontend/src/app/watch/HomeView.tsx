@@ -248,6 +248,7 @@ export function HomeView() {
           openBasis="기준일 이전 사건 포함"
           incidents={[...openIncidents, ...completedIncidents].map(incident => ({
             id: incident.incident_id,
+            href: `/watch/incidents/${encodeURIComponent(incident.incident_id)}`,
             title: incident.title,
             detectedAt: incident.detected_at,
             area: INCIDENT_AREA[incident.domain],
