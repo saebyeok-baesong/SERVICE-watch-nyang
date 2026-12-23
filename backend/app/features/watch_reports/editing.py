@@ -56,9 +56,6 @@ class DeleteVersion(Command):
     revision_no: VersionNumber
 
 
-VersionAction = Annotated[Confirm | SaveWorkingVersion | DeleteVersion, Field(discriminator="kind")]
-
-
 def editable_versions(db, report_id):
     rows = db.execute(text("""
         SELECT v.id, v.revision_no, v.title, v.status, v.report_stage, v.body_markdown, v.appendix_markdown,
@@ -81,7 +78,7 @@ def editable_versions(db, report_id):
 
 def approval_requests(db, report_id):
     rows = db.execute(text("""
-        SELECT a.id, v.revision_no, a.requested_by, a.status, a.requested_at, r.previous_request_id
+        SELECT a.id, v.revision_no, a.requested_by, a.status, a.requested_at, a.content_digest, r.previous_request_id
         FROM wn_approval_request a JOIN wn_report_revision v ON v.id=a.revision_id
         LEFT JOIN wn_reporting.approval_resubmission r ON r.request_id=a.id
         WHERE v.report_id=:report

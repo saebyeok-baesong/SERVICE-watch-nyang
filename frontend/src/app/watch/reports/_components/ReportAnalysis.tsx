@@ -7,6 +7,7 @@ import { useId, useRef, useState, type ReactNode } from "react";
 
 import { readReport, useWatchReadAccess, writeReport } from "../../_components/readAccess";
 import { AnalysisAttempts, type AnalysisAttempt } from "./AnalysisAttempts";
+import { ReportApproval } from "./ReportApproval";
 import type { ReportDocumentData } from "./ReportDocument";
 
 type AnalysisLog = {
@@ -21,7 +22,7 @@ type AnalysisState = {
   evidence?: Citation[];
   attempts: AnalysisAttempt[];
 };
-type ReportTab = "report" | "analysis" | "review" | "versions";
+type ReportTab = "report" | "analysis" | "review" | "approval" | "versions";
 type Editing = {
   report_kind: "daily" | "incident";
   revision_no: number;
@@ -76,6 +77,7 @@ const TABS = [
   { id: "report", label: "보고서" },
   { id: "analysis", label: "분석 기록" },
   { id: "review", label: "문서 검토" },
+  { id: "approval", label: "결재" },
   { id: "versions", label: "버전 이력" },
 ] as const;
 const panel = "wn-card-surface border border-(--wn-line) bg-white p-4 sm:p-5";
@@ -481,7 +483,7 @@ export function ReportAnalysis({ workflow, reportNo, revisionNo, originalBody, e
     mutationFn: (command: Command) => writeReport<Editing>(`${base}/approval`, command),
     retry: false,
     onSuccess: async data => {
-      await Promise.all([versionsKey, ["watch", "report-detail", scope, reportNo], ["watch", "report-menu"],
+      await Promise.all([versionsKey, ["watch", "report-approval", reportNo, scope], ["watch", "report-detail", scope, reportNo], ["watch", "report-menu"],
         ["watch", "home3", "reports"], ["watch", "report-evidence-options", base]]
         .map(key => client.invalidateQueries({ queryKey: key })));
       selectTab("versions", data.revision_no);
@@ -503,6 +505,10 @@ export function ReportAnalysis({ workflow, reportNo, revisionNo, originalBody, e
         ))}
       </nav>
       {tab === "report" ? children : null}
+      {tab === "approval" && (
+        <ReportApproval reportNo={reportNo} onOpenVersion={revision => selectTab("versions", revision)}
+          onOpenInitialReview={() => selectTab("review")} />
+      )}
       {tab === "versions" && <>
         {change.isSuccess && <p role="status" className="mb-3 text-sm text-(--wn-ok)">
           {change.variables.kind === "delete_version"

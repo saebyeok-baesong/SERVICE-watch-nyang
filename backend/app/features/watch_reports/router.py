@@ -14,7 +14,7 @@ from app.core.principal import Principal, require_login
 from app.features.watch_demo import home
 from app.features.watch_demo.log_events import log_dataset
 from app.features.watch_demo.log_roles import authorized_log_area
-from app.features.watch_reports import editing, versions
+from app.features.watch_reports import approval, editing, versions
 from app.features.watch_reports.sanitization import safe_text
 
 router = APIRouter(prefix="/watch", dependencies=[Depends(require_login)])
@@ -163,17 +163,23 @@ def evidence_options(report_no: str, revision_no: Annotated[int, Query(ge=1, le=
         return audited(db, principal, report_no, "evidence_options_read", result)
 
 
+@router.get("/reports/{report_no}/approval", tags=["watch-reports"])
+def read_approval(report_no: str, response: Response, db: Database, principal: Login):
+    response.headers["Cache-Control"] = "private, no-store"
+    with home.log_read_errors():
+        return approval.state(db, report_no, principal)
+
+
 @router.post("/reports/{report_no}/approval", tags=["watch-reports"])
-def change_version(report_no: str, action: editing.VersionAction, response: Response, db: Database, principal: Login):
-    """The existing workflow endpoint currently accepts authoring commands only."""
+def change_approval(report_no: str, action: approval.Action, response: Response, db: Database, principal: Login):
     response.headers["Cache-Control"] = "private, no-store"
     try:
-        result = editing.change_version(db, report_no, principal, action)
+        result = approval.change(db, report_no, principal, action)
         db.commit()
         return result
     except (RuntimeError, SQLAlchemyError) as exc:
         db.rollback()
-        raise HTTPException(503, "보고서 변경을 저장하지 못했습니다.") from exc
+        raise HTTPException(503, "보고서 또는 결재 변경을 저장하지 못했습니다.") from exc
 
 
 @router.get("/reports/{report_no}/analysis", tags=["watch-reports"])

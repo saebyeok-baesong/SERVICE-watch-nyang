@@ -182,7 +182,7 @@ export function ReportView({ reportNo, readOnly = false }: {
   const title = report.data?.report;
   const workflow = readOnly ? null : report.data?.workflow;
   const view = search.get("view");
-  const showBaseNumber = workflow && view === "versions";
+  const showBaseNumber = workflow && (view === "versions" || view === "approval");
   const showWorkflowHeading = showBaseNumber || (view === "analysis" && workflow?.analysis) || (view === "review" && workflow?.editing);
 
   function renderReport(document: ReportDocumentData, evidence: Evidence[]) {
