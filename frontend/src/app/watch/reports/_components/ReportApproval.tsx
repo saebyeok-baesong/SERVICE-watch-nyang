@@ -122,6 +122,7 @@ export function ReportApproval({ reportNo, onOpenVersion, onOpenInitialReview }:
       void client.invalidateQueries({ queryKey: ["watch", "report-versions", reportNo] });
       void client.invalidateQueries({ queryKey: ["watch", "report-detail"] });
       void client.invalidateQueries({ queryKey: ["watch", "report-menu"] });
+      void client.invalidateQueries({ queryKey: ["watch", "approved-reports"] });
       void client.invalidateQueries({ queryKey: ["watch", "home3", "reports"] });
       setReviewedRequest(null);
       setReason("");
