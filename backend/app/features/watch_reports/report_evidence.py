@@ -50,7 +50,7 @@ _METRICS = text("""
     SELECT m.id,m.metric_name,m.value,m.unit,m.status,m.numerator,m.denominator,m.method,c.report_date
     FROM wn_log.daily_metric m JOIN wn_log.daily_collection c ON c.id=m.collection_id
     WHERE m.id=ANY(CAST(:ids AS uuid[])) AND ((c.provider='synthetic')=(:dataset='demo'))
-      AND (CAST(:day AS date) IS NULL OR c.report_date=:day)
+      AND c.report_date=:day AND (CAST(:case_service AS text) IS NULL OR c.service=:case_service)
 """)
 _EVENT_FIELDS = ("event_id", "category", "event_name", "level")
 _EXTRA_FIELDS = ("outcome", "outcome_subject", "summary", "link_type")
@@ -200,8 +200,13 @@ def enrich(
                         if info[field]:
                             info[field] = safe_text(info[field])
                     publish("incident", number, info)
-            if metrics and not incident_id:
-                params = {"ids": metrics, "dataset": log_dataset(), "day": report_date}
+            if metrics and (case or not incident_id):
+                # Incident reports have no report_date. Match their service and KST detection day.
+                params = {
+                    "ids": metrics, "dataset": log_dataset(),
+                    "day": case["detected_at"].astimezone(home.KST).date() if case else report_date,
+                    "case_service": case["service"] if case else None,
+                }
                 for row in conn.execute(_METRICS, params).mappings():
                     publish("metric_aggregate", row["id"], dict(row))
             if events and (not incident_id or case):
