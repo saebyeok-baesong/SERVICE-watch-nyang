@@ -57,6 +57,14 @@ def test_same_event_id_is_stored_once(client, db):
     assert count(db) == 1
 
 
+def test_production_keeps_signed_ops_and_authenticated_watch_routes_separate(production, db):
+    assert production.get("/api/watch/reports").status_code == 401
+    assert production.get("/api/watch-demo/settings/people").status_code == 404
+    assert production.post(URL, content=body()).status_code == 401
+    assert post(production, body()).status_code == 200
+    assert count(db) == 1
+
+
 def test_each_event_of_an_incident_is_kept(client, db):
     for event in ("incident.created", "incident.analyzed", "incident.resolved", "incident.metrics_final"):
         assert post(client, body(event)).status_code == 200

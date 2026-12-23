@@ -8,7 +8,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
@@ -556,13 +556,33 @@ def test_zero_pii_meta_rejects_raw_prompt_or_password():
 
 
 def test_watch_router_end_to_end_without_db():
+    from app.core.principal import ADMIN_ROLE, Principal, set_principal
+
     test_app = FastAPI()
     register_exception_handlers(test_app)
+    roles = set()
+
+    @test_app.middleware("http")
+    async def test_principal(request: Request, call_next):
+        if roles:
+            set_principal(request, Principal(1, frozenset(roles)))
+        return await call_next(request)
+
     test_app.include_router(watch_router, prefix="/api")
 
     svc, notifier = _make_service(webhook_url="")
     with override_watch_service(svc):
         client = TestClient(test_app)
+
+        for resource in ("incidents", "ruleset", "webhooks"):
+            assert client.get(f"/api/watch/{resource}").status_code == 401
+        assert client.post("/api/watch/state/reset").status_code == 401
+        roles.add("WATCH_INFRA")
+        assert client.get("/api/watch/incidents").status_code == 403
+        roles.add("WATCH_SECURITY")
+        assert client.get("/api/watch/incidents").status_code == 200
+        assert client.get("/api/watch/webhooks").status_code == 403
+        roles.add(ADMIN_ROLE)
 
         # 1) 기본 룰셋 조회
         r_rules = client.get("/api/watch/ruleset")

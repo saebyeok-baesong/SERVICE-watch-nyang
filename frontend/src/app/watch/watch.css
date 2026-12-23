@@ -6,6 +6,7 @@
   --wn-cream: #f6eadd;
   --wn-paper: #fbf6ef;
   --wn-card: #ffffff;
+  --wn-card-radius: 8px;
   --wn-line: #e6dccf;
   --wn-muted: #6b6a7c;
   /* 상태색은 로고 색과 구분되도록 따로 둔다 */
@@ -15,6 +16,9 @@
   background: var(--wn-paper);
   color: var(--wn-ink);
   min-height: 100vh;
+}
+.wn-card-surface {
+  border-radius: var(--wn-card-radius);
 }
 .wn-root :focus-visible {
   outline: 2px solid var(--wn-peri);

@@ -8,7 +8,7 @@ import { Toaster } from "@/components/ui/sonner";
 import { AuthDialog } from "../auth/components/AuthDialog";
 import { useLockoutStore } from "../auth/lockout";
 import { refreshAccessToken } from "../api/client";
-import { hasSessionHint } from "../auth/session-hint";
+import { hasSessionHint, SESSION_HINT_KEY } from "../auth/session-hint";
 import { useAuthStore } from "../auth/store";
 import { meerkitConfig } from "../config";
 import { FloatingThemeToggle } from "../theme/FloatingThemeToggle";
@@ -32,6 +32,16 @@ function useRestoreSession() {
 export function MeerkitProvider({ children }: { children: React.ReactNode }) {
   const [queryClient] = useState(() => new QueryClient());
   useRestoreSession();
+  useEffect(() => {
+    // A logout in another tab must also close any already-open work screens.
+    function onStorage(event: StorageEvent) {
+      if (event.key !== SESSION_HINT_KEY || event.newValue !== null) return;
+      useAuthStore.getState().setAccessToken(null);
+      queryClient.clear();
+    }
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [queryClient]);
   // 로그인 실패 횟수·잠금 시각을 sessionStorage에서 복원한다 (새로고침해도 유지)
   useEffect(() => {
     useLockoutStore.persist.rehydrate();
