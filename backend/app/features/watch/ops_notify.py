@@ -96,7 +96,7 @@ def record(db: Session, notification: OpsNotification, raw: dict) -> bool:
     inserted = db.execute(
         text(
             """
-            INSERT INTO ops_alert_receipt (event_id, event, incident_id, display_id, payload)
+            INSERT INTO wn_alert_receipt (event_id, event, incident_id, display_id, payload)
             VALUES (:event_id, :event, :incident_id, :display_id, CAST(:payload AS jsonb))
             ON CONFLICT (event_id) DO NOTHING
             RETURNING event_id

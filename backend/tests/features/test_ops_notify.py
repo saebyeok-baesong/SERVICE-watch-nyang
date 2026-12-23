@@ -40,13 +40,13 @@ def post(client, content: bytes, *, secret=SECRET, timestamp=None, sig=None, eve
 
 
 def count(db) -> int:
-    return db.execute(text("SELECT count(*) FROM ops_alert_receipt")).scalar()
+    return db.execute(text("SELECT count(*) FROM wn_alert_receipt")).scalar()
 
 
 def test_signed_notification_is_stored_and_answered_200(client, db):
     r = post(client, body(), event_id="inc1:incident.created")
     assert r.status_code == 200 and r.json() == {"received": True, "duplicate": False}
-    row = db.execute(text("SELECT event, incident_id, display_id, processed_at FROM ops_alert_receipt")).one()
+    row = db.execute(text("SELECT event, incident_id, display_id, processed_at FROM wn_alert_receipt")).one()
     assert tuple(row) == ("incident.created", "inc1", "INC-20261222-001", None)
 
 
