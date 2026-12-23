@@ -2,6 +2,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { isAxiosError } from "axios";
+import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useRef, useState, type ReactNode } from "react";
 
@@ -10,7 +11,7 @@ import { IncidentColumns } from "./_components/IncidentColumns";
 import { readReport, useWatchReadAccess } from "./_components/readAccess";
 import { ROLES, docNo, type Role } from "./_data";
 import { isHomeDatabaseUnavailable, metricText, OPERATING_METRICS, useHomeCollectionOverview, useOperatingMetricComparison, type HomeIncidents } from "./homeData";
-import { groupHomeReports, HomeReportProgress, homeReportStatus, homeReportTitle, type HomeReport } from "./HomeReports";
+import { groupHomeReports, HomeReportProgress, homeReportHref, homeReportStatus, homeReportTitle, type HomeReport } from "./HomeReports";
 
 const COLLECTION_TARGETS = [
   { key: "infrastructure", name: "인프라 로그" },
@@ -154,7 +155,7 @@ export function HomeView() {
             {urgentApprovals.map(report => (
               <li key={report.report_no}>
                 <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 px-3 py-2 text-sm text-(--wn-danger)">
-                  <span className="font-semibold">{homeReportTitle(report)}</span>
+                  <Link href={homeReportHref(report)} className="font-semibold underline underline-offset-2">{homeReportTitle(report)}</Link>
                   <span className="text-xs font-semibold">{homeReportStatus(report)}</span>
                 </div>
               </li>
@@ -236,7 +237,7 @@ export function HomeView() {
           <dd className="text-sm font-semibold">{dailyStatus}</dd>
           {daily ? (
             <dd className="mt-1 text-xs break-all">
-              {docNo(daily.report_no, daily.revision_no)}
+              <Link className="text-(--wn-navy) underline underline-offset-2" href={homeReportHref(daily)}>{docNo(daily.report_no, daily.revision_no)}</Link>
             </dd>
           ) : null}
         </div>
@@ -313,7 +314,7 @@ export function HomeView() {
             <ul className="divide-y divide-(--wn-line)">
               {tasks.map(report => (
                 <li key={report.report_no} className="py-2 first:pt-0 last:pb-0">
-                  <p className="text-sm font-semibold">{homeReportTitle(report)}</p>
+                  <Link href={homeReportHref(report)} className="text-sm font-semibold text-(--wn-navy) underline underline-offset-2">{homeReportTitle(report)}</Link>
                   <p className="mt-0.5 text-xs break-words text-(--wn-muted)">
                     {report.my_task === "approve" ? homeReportStatus(report) : "반려 보고서 수정"}
                     {" · "}{docNo(report.report_no, report.revision_no)}

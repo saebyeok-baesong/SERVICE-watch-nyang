@@ -1,13 +1,22 @@
 """Shared, scoped projection for incident details and first analysis."""
 
 import re
+from datetime import datetime, time, timedelta
 
 from sqlalchemy import text
 
 from app.features.watch_demo import home
-from app.features.watch_demo.home import KST
+from app.features.watch_demo.home import DAILY_LOOKUP_TIME, KST
 from app.features.watch_demo.log_events import EVENTS_CTE, EVIDENCE_MATCH, event_scope
 from app.features.watch_reports.sanitization import safe_text
+
+SERVICE = "maemusae-api"
+
+
+def daily_window(day):
+    start = datetime.combine(day, time.min, KST)
+    end = start + timedelta(days=1)
+    return start, end, datetime.combine(end.date(), DAILY_LOOKUP_TIME, KST)
 
 
 class InputUnavailable(ValueError):

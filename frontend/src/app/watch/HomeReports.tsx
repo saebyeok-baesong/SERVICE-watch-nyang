@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRef, useState, type ReactNode } from "react";
 
 import { Card } from "./_components/Shell";
@@ -49,6 +50,10 @@ export function groupHomeReports(reports: HomeReport[], basisDay: string | null)
   return { current, earlier };
 }
 
+export function homeReportHref(report: Pick<HomeReport, "report_no">) {
+  return "/watch/reports/" + encodeURIComponent(report.report_no);
+}
+
 export function homeReportStatus(report: Pick<HomeReport, "status" | "pending_step" | "kind">) {
   if (report.status === "approval_pending" && report.pending_step) return `${report.pending_step}차 승인 대기`;
   return STATES[report.status] ?? "상태 확인 필요";
@@ -75,7 +80,7 @@ function Reports({ reports }: { reports: HomeReport[] }) {
         return (
           <li key={report.report_no} className="py-2.5 last:pb-0">
             <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-              <span className="text-sm font-semibold text-(--wn-navy)">{title}</span>
+              <Link href={homeReportHref(report)} className="text-sm font-semibold text-(--wn-navy) underline underline-offset-2">{title}</Link>
               <span className={`rounded border px-1.5 py-0.5 text-[11px] font-semibold ${report.status === "rejected" ? "border-[#eac5be] bg-[#fff1ef] text-(--wn-danger)" : "border-(--wn-line) bg-(--wn-paper) text-(--wn-muted)"}`}>
                 {homeReportStatus(report)}
               </span>

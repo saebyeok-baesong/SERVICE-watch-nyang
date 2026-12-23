@@ -9,6 +9,7 @@ import { api, errorMessage } from "@/meerkit";
 import { Card } from "../../_components/Shell";
 import { readReport, useWatchReadAccess } from "../../_components/readAccess";
 import { kst } from "../../_data";
+import { homeReportHref } from "../../HomeReports";
 import type { HomeIncident } from "../../homeData";
 import { localLogsHref } from "../../logs/paths";
 
@@ -119,6 +120,7 @@ function FinalReport({ incident }: { incident: Detail }) {
       await Promise.all([
         client.invalidateQueries({ queryKey: ["watch", "incident"] }),
         client.invalidateQueries({ queryKey: ["watch", "home3", "reports"] }),
+        client.invalidateQueries({ queryKey: ["watch", "report-menu"] }),
       ]);
     },
   });
@@ -136,6 +138,9 @@ function FinalReport({ incident }: { incident: Detail }) {
                 : "복구가 확인됐습니다. 사건과 근거 로그를 분석해 초안을 작성합니다.")}
           </p>
         </div>
+        {report?.report_no ? (
+          <Link className={link} href={homeReportHref({ report_no: report.report_no })}>보고서 열기</Link>
+        ) : null}
         {!report && !blocked && (
           <button type="button" disabled={generate.isPending} onClick={() => generate.mutate()}
             className="cursor-pointer rounded-lg bg-(--wn-navy) px-4 py-2 text-sm font-medium text-white disabled:cursor-wait disabled:opacity-60">
