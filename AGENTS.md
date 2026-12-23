@@ -6,7 +6,8 @@
 
 - [SPEC-watch-nyang](https://github.com/saebyeok-baesong/SPEC-watch-nyang) 의 README와 공통 규칙
 - 로그 합의 문서(Notion): https://app.notion.com/p/423c1d146a1f81ccb058c12a225c8150
-- 결정 사항 문서는 SPEC 저장소와 팀 문서를 확인합니다. 위치가 정해지지 않았으면 지어내지 말고 질문합니다.
+- 결정 기록(ADR): [SPEC `adr/`](https://github.com/saebyeok-baesong/SPEC-watch-nyang/tree/main/adr)
+- 팀 간 계약(API·이벤트 형식): [SPEC `contracts/`](https://github.com/saebyeok-baesong/SPEC-watch-nyang/tree/main/contracts)
 - DB 구조는 아래 "서비스 DB 규칙"을 따릅니다.
 
 Watch냥 서비스 저장소에서 Codex가 따를 작업 규칙입니다. 한 줄 소개: **"밤새 지켜보고, 아침에 보고서 한 장으로 말합니다."**
