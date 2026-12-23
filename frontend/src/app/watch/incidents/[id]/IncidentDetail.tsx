@@ -1,10 +1,10 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft } from "lucide-react";
 import Link from "next/link";
 
-import { errorMessage } from "@/meerkit";
+import { api, errorMessage } from "@/meerkit";
 
 import { Card } from "../../_components/Shell";
 import { readReport, useWatchReadAccess } from "../../_components/readAccess";
@@ -14,9 +14,16 @@ import { localLogsHref } from "../../logs/paths";
 
 type Entry = { time: string; role: string; summary: string };
 type Evidence = Entry & { source_id: string; event: string };
+type CitationIssue = {
+  section: string; invalid_refs: string[]; allowed_refs: string[]; redacted: boolean; reason: string;
+};
+type Analysis = {
+  attempt_no: number; status: "running" | "failed"; error_code: string | null; citation_errors: CitationIssue[] | null;
+};
 type Detail = Omit<HomeIncident, "earlier" | "status"> & {
   status: HomeIncident["status"] | "unknown";
   service: string; occurred_at: string | null; resolved_at: string | null;
+  report: { report_no: string | null } | null; blocked_reason: string | null; analysis: Analysis | null;
   recovery_confirmed: boolean; impact: string; history: Entry[]; events: Evidence[];
 };
 
@@ -92,6 +99,71 @@ function EvidenceList({ incident }: { incident: Detail }) {
   );
 }
 
+const sections: Record<string, string> = {
+  detection: "탐지", judgment: "분석 판단", impact: "영향 범위", response: "조치와 복구 확인", review: "확인 필요",
+};
+
+function FinalReport({ incident }: { incident: Detail }) {
+  const { report, blocked_reason: blocked, analysis } = incident;
+  const client = useQueryClient();
+  const generate = useMutation({
+    mutationFn: async () => {
+      const path = "/watch/incidents/" + encodeURIComponent(incident.incident_id) + "/final-report";
+      const response = await api.post<{ status: "created" | "existing" | "running" }>(path, null, {
+        params: analysis ? { retry_only: true } : undefined,
+      });
+      return response.data;
+    },
+    retry: false,
+    onSettled: async () => {
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ["watch", "incident"] }),
+        client.invalidateQueries({ queryKey: ["watch", "home3", "reports"] }),
+      ]);
+    },
+  });
+
+  return (
+    <Card>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 className="font-semibold">긴급 최종보</h3>
+          <p className={"mt-1 " + muted} role="status">
+            {report ? report.report_no ?? "기존 보고서의 열람 권한이 없습니다."
+              : blocked ?? (generate.isPending ? "근거를 확인하고 초안을 작성하고 있습니다."
+                : analysis?.status === "running" ? "분석 중입니다. 작업이 중단된 경우 같은 입력으로 재시도할 수 있습니다."
+                : analysis ? "분석 실패 · 처음 저장한 입력으로 다시 분석합니다."
+                : "복구가 확인됐습니다. 사건과 근거 로그를 분석해 초안을 작성합니다.")}
+          </p>
+        </div>
+        {!report && !blocked && (
+          <button type="button" disabled={generate.isPending} onClick={() => generate.mutate()}
+            className="cursor-pointer rounded-lg bg-(--wn-navy) px-4 py-2 text-sm font-medium text-white disabled:cursor-wait disabled:opacity-60">
+            {generate.isPending ? "분석 중…" : analysis ? "같은 입력으로 재시도" : "긴급 최종보 000판 생성"}
+          </button>
+        )}
+      </div>
+      {report?.report_no && generate.data?.status === "created" && <p className="mt-2 text-sm text-(--wn-ok)">000판과 인용 근거를 저장했습니다.</p>}
+      {!report && generate.isError && <p role="alert" className="mt-2 text-sm text-(--wn-danger)">{errorMessage(generate.error)}</p>}
+      {!report && analysis?.status === "failed" && (
+        <div className="mt-3 border-t border-(--wn-line) pt-3 text-sm">
+          <p className="font-medium">분석 기록 · {analysis.attempt_no}차 시도</p>
+          {analysis.citation_errors?.length ? <ul className="mt-1 space-y-1">
+            {analysis.citation_errors.map((issue, index) => (
+              <li className="wrap-anywhere" key={index}>
+                {sections[issue.section] ?? "분석"} · {issue.invalid_refs.length
+                  ? "잘못된 근거 " + issue.invalid_refs.join(", ")
+                  : issue.reason === "missing" ? "필수 근거 누락" : issue.reason === "limit" ? "인용 개수 초과" : "근거 형식 오류"}
+                <span className="ml-2 text-(--wn-muted)">허용 근거 {issue.allowed_refs.join(", ")}</span>
+              </li>
+            ))}
+          </ul> : <p className={muted}>오류 코드 {analysis.error_code}</p>}
+        </div>
+      )}
+    </Card>
+  );
+}
+
 export function IncidentDetail({ number }: { number: string }) {
   const access = useWatchReadAccess();
   const query = useQuery({
@@ -100,6 +172,7 @@ export function IncidentDetail({ number }: { number: string }) {
     enabled: access.canRead,
     retry: false,
     gcTime: 0,
+    refetchInterval: state => state.state.data?.analysis?.status === "running" ? 5000 : false,
     refetchOnWindowFocus: false,
   });
   const incident = access.canRead && query.isSuccess ? query.data : null;
@@ -137,6 +210,7 @@ export function IncidentDetail({ number }: { number: string }) {
         </dl>
         <Timeline incident={incident} />
       </Card>
+      <FinalReport key={JSON.stringify([access.scope, number])} incident={incident} />
       <EvidenceList incident={incident} />
     </div>
   </>;

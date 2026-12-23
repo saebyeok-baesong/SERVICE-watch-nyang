@@ -382,7 +382,7 @@ def read_dashboard_section(
     raise HTTPException(422, "조회할 항목을 지정해 주세요.")
 
 
-def _accessible_reports(db: Session, principal: Principal):
+def _accessible_reports(db: Session, principal: Principal, *, report_no: str | None = None):
     """Latest visible revision per report. Pending work belongs only to its current assignee."""
     return db.execute(text("""
         WITH accessible AS (
@@ -391,7 +391,7 @@ def _accessible_reports(db: Session, principal: Principal):
                    v.status, v.created_at, r.created_by AS report_author, v.created_by AS revision_author,
                    row_number() OVER (PARTITION BY r.id ORDER BY v.revision_no DESC) AS row_no
             FROM wn_report r JOIN wn_report_revision v ON v.report_id = r.id
-            WHERE v.deleted_yn='N' AND (
+            WHERE (CAST(:report_no AS text) IS NULL OR r.report_no=:report_no) AND v.deleted_yn='N' AND (
                 :is_admin OR r.created_by=:user_id OR v.created_by=:user_id
                 OR (
                     :is_author AND r.created_by IS NULL AND v.created_by IS NULL
@@ -442,10 +442,14 @@ def _accessible_reports(db: Session, principal: Principal):
         WHERE a.row_no=1
         ORDER BY a.created_at DESC, a.report_no
     """), {
-        "user_id": principal.user_id,
+        "user_id": principal.user_id, "report_no": report_no,
         "is_admin": ADMIN_ROLE in principal.roles,
         "is_author": REPORT_ROLES["author"][0] in principal.roles,
     }).mappings().all()
+
+
+def can_open_report(db: Session, principal: Principal, report_no: str) -> bool:
+    return bool(_accessible_reports(db, principal, report_no=report_no))
 
 
 def read_report_list(db: Session, principal: Principal, *, daily_date: date | None = None):
