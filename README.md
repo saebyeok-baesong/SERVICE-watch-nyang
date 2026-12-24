@@ -1,6 +1,6 @@
 # Watch냥
 
-문서 버전 v1.3 · 최종 수정 2026-12-24
+문서 버전 v1.4 · 최종 수정 2026-12-24
 
 **밤새 지켜보고, 아침에 보고서 한 장으로 말합니다.**
 
@@ -27,50 +27,100 @@
 
 ## 폴더
 
-```
-backend/    FastAPI. app/ (core, users, auth, audit, ... 공통 기반) + app/features/watch (와치냥)
-frontend/   Next.js. src/app/watch (와치냥 화면), src/meerkit (로그인 등 공통 화면)
-compose/    로컬 컨테이너 설정
-```
+| 경로 | 역할 |
+| --- | --- |
+| [backend/app](backend/app/) | FastAPI 진입점(`main.py`), API 등록(`api.py`), 인증·계정·감사·LLM 공통 기능 |
+| [backend/app/features/watch](backend/app/features/watch/) | 보안 이벤트 처리, 웹훅, OPS 장애 알림 수신 |
+| [backend/app/features/watch_demo](backend/app/features/watch_demo/) | 종합 현황과 로그 조회, 계정별 업무 권한 관리. 운영 API에서도 사용하는 모듈입니다. |
+| [backend/app/features/watch_reports](backend/app/features/watch_reports/) | 사건 상세, AI 초안, 인용 근거, 버전·결재·감사 이력, 승인본 PDF, 일일 보고서 워커 |
+| [backend/alembic](backend/alembic/) · [backend/tests](backend/tests/) | PostgreSQL 스키마 변경 이력과 백엔드 테스트 |
+| [backend/local_demo](backend/local_demo/) | 시범 데이터 이관·정리 도구. 일반 로컬 실행과 별개이며 [시범운영 절차서](backend/docs/watchnyang-trial-runbook.md)를 따릅니다. |
+| [frontend/src/app/watch](frontend/src/app/watch/) | Next.js 종합 현황, 로그, 사건·장애 상세, 보고서, 관리자 설정 화면 |
+| [frontend/src/app/login](frontend/src/app/login/) · [frontend/src/meerkit](frontend/src/meerkit/) · [frontend/tests](frontend/tests/) | 로그인과 원래 화면 복귀, 공통 인증·API 클라이언트, 복귀 경로 테스트 |
+| [docker-compose.yml](docker-compose.yml) · [compose](compose/) | 로컬 PostgreSQL, 전체 앱 실행 구성, 컨테이너 환경 변수 예시와 Nginx 설정 |
 
 ## 로컬에서 테스트하기
 
-DB 띄우기 (로컬은 로그·업무 테이블을 한 DB에 둡니다):
+각 터미널은 저장소 루트에서 시작합니다. Docker와 Compose가 필요합니다. 아래 두 방식 중 하나를 선택하세요. 기존 설정 파일은 유지하고, 예시 값은 로컬에서만 사용하세요. `.env`와 `compose/backend.env`는 커밋하지 않습니다.
+
+| 실행 방식 | 웹 주소 | 설정 파일 | 기본 DB |
+| --- | --- | --- | --- |
+| 전체 컨테이너 실행 | [localhost:8080/watch](http://localhost:8080/watch) | `compose/backend.env` | `starter` |
+| DB만 컨테이너로 실행 | [localhost:3000/watch](http://localhost:3000/watch) | `backend/.env`, `frontend/.env` | `watchnyang_service` |
+
+### A. 전체 컨테이너 실행
 
 ```bash
-docker compose up -d db
-```
-
-전체를 컨테이너로 띄우려면 먼저 설정 파일을 만듭니다 (`compose/backend.env` 는 커밋되지 않습니다):
-
-```bash
-cp compose/backend.env.example compose/backend.env
+test -f compose/backend.env || cp compose/backend.env.example compose/backend.env
 docker compose --profile app up -d --build --wait
 ```
 
-백엔드:
+`migrate`가 DB 마이그레이션과 초기 관리자 생성을 마치면 API가 시작됩니다. Nginx가 웹과 API 요청을 각 컨테이너로 전달합니다. 로컬 테스트 메일은 [Mailpit](http://localhost:8025)에서 확인할 수 있습니다.
+
+### B. DB만 컨테이너로 실행
+
+Python 3.12와 uv, Node.js와 npm을 준비합니다. 아래 명령은 Node.js 24에서 확인했으며 프론트엔드 CI는 Node.js 22를 사용합니다.
+
+**1. 환경 파일과 PostgreSQL 17 준비**
+
+```bash
+test -f backend/.env || cp backend/.env.example backend/.env
+test -f frontend/.env || cp frontend/.env.example frontend/.env
+docker compose up -d --wait db
+```
+
+Compose는 처음에 `starter` DB를 만듭니다. 백엔드 예시 설정이 가리키는 `watchnyang_service`가 없을 때만 아래 명령을 한 번 실행하세요.
+
+```bash
+docker compose exec -T db createdb -U starter watchnyang_service
+```
+
+`backend/.env`에서 `DATABASE_URL`은 개발 DB, `TEST_DATABASE_URL`은 별도 테스트 DB(`watchnyang_service_test`)를 가리켜야 합니다. `DB_PORT`로 기본 포트 5432를 바꾸면 두 주소의 포트도 맞추세요.
+
+**2. 터미널 1에서 백엔드 실행**
 
 ```bash
 cd backend
-cp .env.example .env   # 로컬 전용 예시 값입니다. 실제 비밀값은 넣지 마세요
-uv sync
+uv sync --locked
 uv run alembic upgrade head
-uv run pytest
+uv run python -m app.users.seed
 uv run uvicorn app.main:app --reload
 ```
 
-프론트엔드:
+**3. 터미널 2에서 프론트엔드 실행**
 
 ```bash
 cd frontend
-cp .env.example .env
 npm ci
-npm run lint
-npm run build
-npm run dev   # http://localhost:3000 → /watch
+npm run dev
 ```
 
-테스트 DB 이름은 `_test`로 끝나야 합니다 (`.env`의 `TEST_DATABASE_URL`).
+기본 설정에서는 Next.js가 `/api` 요청을 `frontend/.env`의 `API_PROXY_TARGET`(`http://localhost:8000`)으로 전달합니다.
+
+### 실행 확인과 로그인
+
+두 방식 모두 기본 API 포트는 8000입니다. [Swagger UI](http://localhost:8000/docs)에서 API 목록을 확인할 수 있습니다.
+
+```bash
+curl -fsS http://localhost:8000/health
+curl -fsS http://localhost:8000/health/ready
+```
+
+- `/health`는 API가 실행 중이면 `{"status":"ok"}`를 반환합니다. 설정에 따라 커밋 정보가 추가됩니다.
+- `/health/ready`는 DB 연결까지 확인하고 `{"status":"ok","database":"ok"}`를 반환합니다.
+- 위 표의 웹 주소를 열고 해당 백엔드 설정 파일의 `SEED_ADMIN_USER_ID`와 `SEED_ADMIN_PASSWORD`로 로그인하세요. 관리자 생성 명령을 다시 실행해도 기존 계정의 비밀번호는 바뀌지 않습니다.
+- 새 DB에는 로그와 보고서가 자동으로 채워지지 않습니다. `WATCH_LOG_DATASET=demo`는 이미 저장된 시범 데이터를 조회하는 설정입니다.
+- 서버 실행과 로그인에는 OpenAI 키가 필요하지 않습니다. 실제 AI 초안을 생성하려면 근거 데이터와 함께 백엔드에 `LLM_PROVIDER=openai`와 `OPENAI_API_KEY`를 설정하세요. 방식 A는 루트 `.env` 또는 셸에서 두 값을 읽고, 방식 B는 `backend/.env`에서 읽습니다.
+
+### 자동 테스트와 빌드
+
+방식 B의 의존성 설치와 DB 준비를 마친 뒤 실행하세요. pytest는 이름이 `_test`로 끝나는 전용 DB에 마이그레이션을 적용합니다. DB가 없으면 먼저 생성을 시도합니다.
+
+```bash
+(cd backend && uv run ruff check . && uv run pytest)
+(cd frontend && node --experimental-strip-types --test tests/login-return.test.mjs)
+(cd frontend && npm run lint && npm run build)
+```
 
 ## 로그인 후 원래 화면으로 돌아가기
 
@@ -87,5 +137,6 @@ npm run dev   # http://localhost:3000 → /watch
 
 ## 변경 이력
 
+- 2026-12-24 · v1.4 · 보완 · 현재 폴더 구조를 반영하고 실행 방식별 DB 준비, 관리자 로그인, 상태 확인과 테스트 절차를 정리했습니다.
 - 2026-12-24 · v1.3 · 변경 · 두 보고서 목록에서 제목 링크를 유지하고 별도 상세 조회 링크를 작성자 열로 바꿨습니다.
 - 2026-12-24 · v1.2 · 변경 · 세션을 복원할 수 없으면 로그인 페이지로 이동하고 인증 후 원래 요청한 화면으로 돌아가도록 변경했습니다.
