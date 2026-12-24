@@ -3,16 +3,16 @@
 event_id 가 기본키라 같은 알림이 다시 와도 한 번만 저장됩니다(중복 거르기).
 업무 테이블이라 sec_/inf_ 접두사를 쓰지 않습니다.
 
-Revision ID: 0002_wn_alert_receipt
-Revises: 0001_initial
+Revision ID: 0009_wn_alert_receipt
+Revises: 0008_inf_reports
 """
 
 from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0002_wn_alert_receipt"
-down_revision: str | Sequence[str] | None = "0001_initial"
+revision: str = "0009_wn_alert_receipt"
+down_revision: str | Sequence[str] | None = "0008_inf_reports"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

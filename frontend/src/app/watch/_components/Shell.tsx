@@ -5,21 +5,21 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, useContext, useEffect, useState } from "react";
 
-import { useLogout } from "@/meerkit";
+import { WatchLogin } from "@/app/login/view";
+import { LoadingState, useAuth, useLogout } from "@/meerkit";
 
-import { REPORTS, REPORT_DATE, ROLES, STATUS_COLOR, STATUS_LABEL, URGENT_DRAFT, docNo, type ReportStatus, type Role } from "../_data";
+import { REPORTS, REPORT_DATE, STATUS_COLOR, STATUS_LABEL, URGENT_DRAFT, docNo, type ReportStatus, type Role } from "../_data";
 
 import "../watch.css";
 
 const NAV = [
-  { href: "/watch", label: "홈", match: (p: string) => p === "/watch" },
-  { href: "/watch/home2", label: "홈2", match: (p: string) => p === "/watch/home2" },
-  { href: "/watch/logs", label: "로그", match: (p: string) => p.startsWith("/watch/logs") },
+  { href: "/watch", label: "종합 현황", match: (p: string) => p === "/watch" || p.startsWith("/watch/incidents/") },
+  { href: "/watch/logs", label: "로그", match: (p: string) => p === "/watch/logs" || p.startsWith("/watch/logs/") },
   { href: "/watch/reports", label: "보고서", match: (p: string) => p.startsWith("/watch/reports") },
   { href: "/watch/settings", label: "설정", match: (p: string) => p.startsWith("/watch/settings"), adminOnly: true },
 ];
 
-const RoleCtx = createContext<{ role: Role; setRole: (r: Role) => void }>({ role: "security", setRole: () => {} });
+const RoleCtx = createContext<{ role: Role }>({ role: "service" });
 export const useRole = () => useContext(RoleCtx);
 
 // 보고서 상세에서 승인·반려하면 헤더의 상태값도 바로 바뀌도록, 상세 화면이 지금 상태를 알려 주는 통로
@@ -58,12 +58,10 @@ function reportHeader(pathname: string): { title: string; sub: string; status: R
   return { title: `${KIND_NAME[row.kind] ?? "보고서"} 상세 조회`, sub: `${docNo(row.report_id, row.version)} · ${row.period}${stage}`, status: row.status, step: row.step, doc: { id: row.report_id, version: row.version, rest: ` · ${row.period}${stage}` } };
 }
 
-function HeaderBar() {
-  const { role } = useRole();
+function HeaderBar({ name }: { name: string }) {
   const router = useRouter();
   const pathname = usePathname();
   const logout = useLogout();
-  const label = ROLES.find((r) => r.v === role)!.l;
   const { status: published } = useContext(StatusCtx);
   const head: { title: string; sub: string; status?: ReportStatus | null; step?: number; doc?: { id: string; version: number; rest: string } } | null = HEADER_TITLES[pathname] ?? reportHeader(pathname);
   // 상세 화면이 알려 준 현재 상태(승인·반려 직후)가 있으면 그것을, 없으면 목록의 상태를 쓴다
@@ -85,8 +83,7 @@ function HeaderBar() {
         </div>
       ) : null}
       <div className="ml-auto flex shrink-0 items-center gap-3 whitespace-nowrap">
-        <span className="hidden text-xs text-(--wn-muted) xl:inline">가상 데이터 · 백엔드 미연결</span>
-        <span className="font-medium" aria-label="로그인한 사용자">{label}</span>
+        <span className="font-medium" aria-label="로그인한 사용자">{name}</span>
         <button
           type="button"
           disabled={logout.isPending}
@@ -102,22 +99,44 @@ function HeaderBar() {
 
 export function Shell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const [role, setRole] = useState<Role>("security");
+  const { user, isAuthenticated, isAdmin, isLoading } = useAuth();
   const [status, setStatus] = useState<PubStatus | null>(null);
+  const logout = useLogout();
+  if (isLoading) return <LoadingState fullPage label="로그인과 권한을 확인하고 있습니다." />;
+  if (!isAuthenticated) return <WatchLogin />;
+  if (!user) {
+    return (
+      <main className="wn-root flex min-h-screen flex-col items-center justify-center gap-4">
+        <p role="alert">계정 권한을 확인할 수 없습니다.</p>
+        <button onClick={() => window.location.reload()}>다시 확인</button>
+        <button disabled={logout.isPending} onClick={() => logout.mutate()}>로그아웃</button>
+      </main>
+    );
+  }
+  const security = user.roles.some(({ name }) => name === "WATCH_SECURITY");
+  const infra = user.roles.some(({ name }) => name === "WATCH_INFRA");
+  const canReadLogs = isAdmin || security || infra;
+  const role: Role = isAdmin ? "admin" : security ? "security" : infra ? "infra" : "service";
+  const denied = (pathname.startsWith("/watch/settings") && !isAdmin)
+    || ((pathname.startsWith("/watch/logs") || pathname.startsWith("/watch/home")) && !canReadLogs)
+    || (pathname.startsWith("/watch/incidents/") && !isAdmin && !(
+      (security && pathname.startsWith("/watch/incidents/SEC-"))
+      || (infra && /^\/watch\/incidents\/(INC|INF)-/.test(pathname))
+    ));
   return (
-    <RoleCtx.Provider value={{ role, setRole }}>
+    <RoleCtx.Provider value={{ role }} key={user.id}>
     <StatusCtx.Provider value={{ status, setStatus }}>
     <div className="wn-root md:flex">
       <aside className="bg-(--wn-ink) text-(--wn-cream) md:sticky md:top-0 md:flex md:h-screen md:w-56 md:shrink-0 md:flex-col">
-        <div className="flex items-center gap-3 px-4 py-4 md:flex-col md:items-start md:gap-2 md:py-6">
-          <Image src="/watch/bamnyangi.png" alt="밤냥이" width={72} height={51} priority className="h-auto w-14 md:w-20" />
-          <div>
+        <div className="flex flex-col items-center px-4 py-4 text-center md:py-6">
+          <div className="flex items-center gap-3">
+            <Image src="/watch/bamnyangi.png" alt="밤냥이" width={72} height={51} priority className="h-auto w-14 md:w-20" />
             <p className="text-lg font-bold leading-none">와치냥</p>
-            <p className="mt-1 text-xs text-(--wn-peri)">밤새 지켜보고, 아침에 보고서 한 장</p>
           </div>
+          <p className="mt-1 text-xs text-(--wn-peri)">밤새 지켜보고, 아침에 보고서 한 장</p>
         </div>
-        <nav aria-label="주 메뉴" className="flex gap-1 px-3 pb-3 md:flex-col md:pb-0">
-          {NAV.filter((n) => !("adminOnly" in n && n.adminOnly) || role === "admin").map((n) => {
+        <nav aria-label="주 메뉴" className="flex flex-wrap gap-1 px-3 pb-3 md:flex-col md:flex-nowrap md:pb-0">
+          {NAV.filter((n) => n.href === "/watch/logs" ? canReadLogs : !("adminOnly" in n && n.adminOnly) || isAdmin).map((n) => {
             const active = n.match(pathname);
             return (
               <Link
@@ -133,14 +152,15 @@ export function Shell({ children }: { children: React.ReactNode }) {
             );
           })}
         </nav>
-        <div className="hidden px-4 py-6 text-xs text-(--wn-cream)/60 md:mt-auto md:block">
-          <p>역할: {ROLES.find((r) => r.v === role)!.l}</p>
-          <p className="mt-1">가상 데이터</p>
-        </div>
       </aside>
       <main className="min-w-0 flex-1 px-4 py-6 md:px-8">
-        <HeaderBar />
-        {children}
+        <HeaderBar name={user.name || user.user_id} />
+        {denied ? (
+          <Card>
+            <p role="alert">이 화면을 볼 권한이 없습니다.</p>
+            <Link href="/watch" className="mt-3 inline-block underline">종합 현황으로 돌아가기</Link>
+          </Card>
+        ) : children}
       </main>
     </div>
     </StatusCtx.Provider>
@@ -158,7 +178,7 @@ export function PageTitle({ title, sub }: { title: string; sub?: string }) {
 }
 
 export function Card({ children, className = "" }: { children: React.ReactNode; className?: string }) {
-  return <section className={`rounded-md border border-(--wn-line) bg-(--wn-card) p-4 ${className}`}>{children}</section>;
+  return <section className={`wn-card-surface border border-(--wn-line) bg-(--wn-card) p-4 ${className}`}>{children}</section>;
 }
 
 const TEXT: Record<string, string> = { danger: "text-(--wn-danger)", warn: "text-(--wn-warn)", ok: "text-(--wn-ok)", info: "text-(--wn-navy)", mute: "text-(--wn-muted)" };

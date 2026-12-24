@@ -6,7 +6,8 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import AppError
+from app.core.exceptions import AppError, ConflictError, ForbiddenError
+from app.core.principal import ADMIN_ROLE
 from app.core.security import generate_token, hash_password, verify_password
 from app.storage import get_storage
 from app.users import avatar, pii, repository
@@ -260,16 +261,34 @@ def _get_other_user(db: Session, actor: User, user_id: int) -> User:
     return user
 
 
-def update_roles(db: Session, actor: User, user_id: int, codes: list[str]) -> User:
-    user = _get_other_user(db, actor, user_id)
-    codes = sorted(set(codes))
-    roles = repository.get_roles_by_codes(db, codes)
-    if len(roles) != len(codes):
+def prepare_role_update(
+    db: Session, actor: User, user_id: int, codes: list[str], *, expected_roles: list[str] | None = None,
+    editable_roles: frozenset[str] | None = None,
+) -> tuple[User, list[Role]]:
+    """계정을 잠그고 변경 조건을 검증한다. 권한 적용과 감사 기록은 호출자가 함께 처리한다."""
+    accounts = repository.lock_role_accounts(db, actor.id, user_id)
+    admin = accounts.get(actor.id)
+    if (not admin or not admin.is_active or admin.deactivated_at or admin.deleted_at
+            or not admin.has_role(ADMIN_ROLE)):
+        raise ForbiddenError("FORBIDDEN", "관리자만 권한을 변경할 수 있습니다.")
+    user = _get_other_user(db, admin, user_id)
+    if user.deleted_at or user.deactivated_at:
+        raise UserError("USER_DELETED", "탈퇴한 계정의 권한은 변경할 수 없습니다.")
+    before = set(user.role_codes)
+    selected = set(codes)
+    visible = before if editable_roles is None else before.intersection(editable_roles)
+    if editable_roles is not None and not (selected | set(expected_roles or [])).issubset(editable_roles):
+        raise UserError("UNKNOWN_ROLE", "이 화면에서 변경할 수 없는 권한입니다.")
+    if expected_roles is not None and visible != set(expected_roles):
+        raise ConflictError("ROLES_CHANGED", "다른 관리자가 권한을 변경했습니다. 최신 권한을 확인한 뒤 다시 선택해 주세요.")
+    # 저장 직전에 잠근 DB에서 화면 밖의 권한을 보존한다. 숨긴 권한은 클라이언트에서 받지 않는다.
+    selected.update(before - visible)
+    if not selected:
+        raise UserError("UNKNOWN_ROLE", "권한을 한 개 이상 선택해 주세요.")
+    roles = repository.get_roles_by_codes(db, sorted(selected))
+    if len(roles) != len(selected):
         raise UserError("UNKNOWN_ROLE", "존재하지 않는 역할이 있습니다.")
-    user.roles = roles
-    db.commit()
-    db.refresh(user)
-    return user
+    return user, roles
 
 
 def update_active(db: Session, actor: User, user_id: int, is_active: bool) -> User:

@@ -6,18 +6,14 @@ import { useState } from "react";
 import { Card, Pill, useRole } from "./_components/Shell";
 import {
   AREA_SUMMARY, COLLECTION, HOURLY, INCIDENTS, METRICS, REPORTS, REPORT_DATE, ROLES, ROLE_AREA, SEVERITY_LABEL, STAGES, TASKS, docNo, kst, stageOf,
-  type Area, type Role,
+  type Area,
 } from "./_data";
 
 const sevTone = (s: string) => (s === "P1" || s === "P2" ? "danger" : s === "P3" ? "warn" : "mute");
 
 export function HomeView() {
-  const { role, setRole } = useRole();
+  const { role } = useRole();
   const [tab, setTab] = useState<Area | "전체">(ROLE_AREA[role]);
-  const pick = (r: Role) => {
-    setRole(r);
-    setTab(ROLE_AREA[r]);
-  };
 
   const daily = REPORTS.find((r) => r.kind === "일일" && r.period === REPORT_DATE);
   const activeUrgent = INCIDENTS.filter((i) => i.status === "처리 중").length;
@@ -33,16 +29,6 @@ export function HomeView() {
 
   return (
     <>
-      <div className="mb-4 flex flex-wrap items-center gap-2 text-xs text-(--wn-muted)">
-        <span>미리 보기 역할</span>
-        {ROLES.map((r) => (
-          <button key={r.v} type="button" aria-pressed={role === r.v} onClick={() => pick(r.v)} className={`rounded border px-3 py-1 ${role === r.v ? "border-(--wn-navy) bg-(--wn-navy) text-(--wn-cream)" : "border-(--wn-line) bg-white text-(--wn-ink)"}`}>
-            {r.l}
-          </button>
-        ))}
-        <span>(실제로는 로그인 역할 기준)</span>
-      </div>
-
       {/* 1행: 영역별 요약 | 공통 카드 | 내가 할 일 */}
       <div className="mb-4 grid gap-4 lg:grid-cols-3">
         <Card>

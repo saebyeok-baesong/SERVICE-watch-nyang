@@ -5,11 +5,13 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
 
+from app.auth import service as auth_service
 from app.auth.deps import get_current_user
 from app.core.database import get_db
 from app.core.principal import require_admin
 from app.users import service
 from app.users.models import User
+from app.users.roles import COMMON_ROLES
 from app.users.schemas import (
     ActiveUpdate,
     MemberStatus,
@@ -63,7 +65,8 @@ def update_roles(
     db: Session = Depends(get_db),
     admin: User = Depends(get_current_user),
 ):
-    return service.update_roles(db, admin, user_id, body.roles)
+    editable = frozenset(COMMON_ROLES) if body.common_only else None
+    return auth_service.update_roles(db, admin, user_id, body.roles, editable_roles=editable)
 
 
 @router.patch(

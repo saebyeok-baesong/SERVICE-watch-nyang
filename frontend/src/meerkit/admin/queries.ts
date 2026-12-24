@@ -21,7 +21,11 @@ export function useUpdateRoles() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: ({ id, roles }: { id: number; roles: RoleName[] }) => usersApi.updateRoles(id, roles),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: membersKey }),
+    onSuccess: () => Promise.all([
+      queryClient.invalidateQueries({ queryKey: membersKey }),
+      queryClient.invalidateQueries({ queryKey: ["watch", "settings", "people"] }),
+    ]),
+    onError: (error) => toast.error(errorMessage(error) ?? "역할을 변경하지 못했습니다."),
   });
 }
 

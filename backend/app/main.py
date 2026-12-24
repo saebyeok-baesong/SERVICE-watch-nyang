@@ -4,7 +4,7 @@ from prometheus_client import CollectorRegistry
 from prometheus_fastapi_instrumentator import Instrumentator
 from sqlalchemy import text
 
-from app.api import api_router
+from app.api import create_api_router
 from app.auth.principal import load_principal
 from app.core.config import settings
 from app.core.database import SessionLocal
@@ -71,7 +71,7 @@ def create_app() -> FastAPI:
             raise ServiceUnavailableError("DB_UNAVAILABLE", "데이터베이스에 연결할 수 없습니다.") from e
         return {"status": "ok", "database": "ok"}
 
-    app.include_router(api_router, prefix="/api")
+    app.include_router(create_api_router(), prefix="/api")
 
     # Prometheus 수집용 /metrics. /api 밖에 두어 프론트 프록시(/api/*)로는 외부에 열리지 않습니다 (Ingress 에서도 빼 둡니다).
     # 프로브(/health, /health/ready)와 /metrics 자신은 세지 않습니다. status 는 2xx/4xx/5xx 로 묶입니다.
