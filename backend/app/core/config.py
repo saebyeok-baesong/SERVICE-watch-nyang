@@ -75,6 +75,9 @@ class Settings(BaseSettings):
     discord_bot_token: str = ""
     discord_security_channel_id: str = ""
 
+    # 통합 API(OPS api)가 보내는 장애 알림 수신. 인프라와 같은 값을 씁니다(OPS 의 WEB_NOTIFY_SECRET). 비우면 수신이 꺼집니다(503)
+    web_notify_secret: str = ""
+
     # 관리자 시드 계정 (uv run python -m app.users.seed). 로컬은 .env, 운영은 seed-admin 워크플로
     seed_admin_user_id: str = "admin"
     seed_admin_email: str = "admin@example.com"

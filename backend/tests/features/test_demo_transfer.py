@@ -87,6 +87,19 @@ def archive(db, make_user):
     return data
 
 
+def test_transfer_excludes_and_preserves_destination_alert_receipts(db, archive):
+    db.execute(text("""
+        INSERT INTO public.wn_alert_receipt (event_id, event, incident_id, payload)
+        VALUES ('demo-alert', 'incident.created', 'demo-incident', '{}'::jsonb)
+    """))
+    receipts = text("SELECT * FROM public.wn_alert_receipt ORDER BY event_id")
+    before = db.execute(receipts).all()
+    assert "public.wn_alert_receipt" not in capture(db)["tables"]
+    inserted, verified = restore(db, archive)
+    assert inserted["public.wn_report"] == 1 and verified["requests"] == 2
+    assert db.execute(receipts).all() == before
+
+
 def test_archive_portable_actor_ids_and_conflict(db, archive, tmp_path):
     path = tmp_path / "sample.gz"
     write_archive(archive, path)

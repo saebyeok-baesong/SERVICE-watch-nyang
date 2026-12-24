@@ -18,9 +18,10 @@ from app.features.watch_demo.log_events import log_dataset
 from app.features.watch_reports.report_evidence import enrich
 from app.features.watch_reports.snapshot import approval_citations, approval_digest
 
-# 0008 only widens the report number check. Keep the existing archive format.
+# 0008 widens the report number check. 0009 adds an independent OPS inbox.
+# Neither changes the archive format. Never copy the destination's alert receipts.
 VERSION = "0007_citation_errors"
-COMPATIBLE_SCHEMA = (VERSION, "0008_inf_reports")
+COMPATIBLE_SCHEMA = (VERSION, "0008_inf_reports", "0009_wn_alert_receipt")
 # Fixed projections by table, in FK order. Data files never supply SQL identifiers.
 TABLES = (
     "wn_log.sec_event_log", "wn_log.inf_service_event", "wn_log.inf_telemetry",
