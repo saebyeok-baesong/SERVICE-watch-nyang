@@ -1,0 +1,236 @@
+"""Offline round trips through the real PostgreSQL schema. All changes roll back."""
+
+import json
+from hashlib import sha256
+
+import pytest
+from sqlalchemy import text
+from test_incident_detail import _case, _event
+from test_report_management import _draft
+
+from app.core.config import settings
+from app.features.watch_reports.report_evidence import enrich
+from app.features.watch_reports.snapshot import approval_citations, approval_digest
+from local_demo.transfer_demo import (
+    ACTOR_FIELDS,
+    TransferError,
+    capture,
+    main,
+    read_archive,
+    restore,
+    verify_links,
+    write_archive,
+)
+
+AUTHOR = "wn_flow_demo_author"
+FIRST = "wn_flow_demo_first"
+SECOND = "wn_flow_demo_second"
+CASE = "INF-20261217-021"
+
+
+@pytest.fixture(autouse=True)
+def demo(monkeypatch):
+    monkeypatch.setattr(settings, "watch_log_dataset", "demo")
+
+
+def _fixture(db, owner):
+    case = _case(db, CASE, dataset="demo")
+    event = _event(db, case, "infrastructure", "recovery", dataset="demo")
+    report = _draft(db, "RPT-I-" + CASE, owner=owner, source=event)
+    db.execute(text("UPDATE wn_report_evidence SET source_system='local_demo'"))
+    return report
+
+
+def _request(db, version, author, first, second, status):
+    refs = approval_citations(db, version["id"])
+    digest = approval_digest(version, refs)
+    request = db.scalar(text("""
+        INSERT INTO wn_approval_request(id,revision_id,requested_by,status,content_digest,hash_scope)
+        VALUES (gen_random_uuid(),:id,:author,:status,:digest,'content_only') RETURNING id
+    """), {"id": version["id"], "author": author, "status": status, "digest": digest})
+    db.execute(text("""
+        INSERT INTO wn_approval_step(id,request_id,step_no,approver_id,decision,action,decided_at,reason_text)
+        VALUES (gen_random_uuid(),:request,1,:first,'approved','next',now(),NULL),
+               (gen_random_uuid(),:request,2,:second,:status,:action,now(),:reason)
+    """), {"request": request, "first": first, "second": second, "status": status,
+           "action": "reject" if status == "rejected" else "final",
+           "reason": "근거 확인 요청" if status == "rejected" else None})
+    return request
+
+
+@pytest.fixture
+def archive(db, make_user):
+    author, first, second = (make_user(name).id for name in (AUTHOR, FIRST, SECOND))
+    with db.begin_nested() as staged:
+        report = _fixture(db, author)
+        requests = []
+        for number, status in enumerate(("rejected", "approved"), 1):
+            version = db.execute(text("""
+                INSERT INTO wn_report_revision (id,report_id,revision_no,title,body_markdown,
+                                                source_type,created_by,status,report_stage)
+                VALUES (gen_random_uuid(),:report,:n,'최종보',:body,'human',:author,:status,'final')
+                RETURNING *
+            """), {"report": report, "n": number, "body": f"검토 {number} [근거-1]",
+                   "author": author, "status": status}).mappings().one()
+            db.execute(text("""
+                INSERT INTO wn_report_evidence (id,revision_id,ref_label,source_system,source_type,source_id,masked_excerpt)
+                SELECT gen_random_uuid(),:id,e.ref_label,e.source_system,e.source_type,e.source_id,e.masked_excerpt
+                FROM wn_report_evidence e JOIN wn_report_revision v ON v.id=e.revision_id
+                WHERE v.revision_no=0 AND v.report_id=:report
+            """), {"id": version["id"], "report": report})
+            requests.append(_request(db, version, author, first, second, status))
+        db.execute(text("""
+            INSERT INTO wn_reporting.approval_resubmission(request_id,previous_request_id) VALUES(:new,:old)
+        """), {"new": requests[1], "old": requests[0]})
+        data = capture(db)
+        staged.rollback()
+    return data
+
+
+def test_archive_portable_actor_ids_and_conflict(db, archive, tmp_path):
+    path = tmp_path / "sample.gz"
+    write_archive(archive, path)
+    assert path.stat().st_mode & 0o077 == 0
+    with pytest.raises(FileExistsError):
+        write_archive(archive, path)
+    data = read_archive(path)
+    assert "public.users" not in data["tables"] and "hashed_password" not in str(data)
+    assert set(data["actors"].values()) == {AUTHOR, FIRST, SECOND}
+    # Simulate a source DB with different account IDs, without changing the target accounts.
+    def old_id(uid):
+        return int(uid) + 10000
+
+    data["actors"] = {str(old_id(uid)): name for uid, name in data["actors"].items()}
+    for table, fields in ACTOR_FIELDS.items():
+        for index, line in enumerate(data["tables"][table]):
+            row = json.loads(line)
+            for key in fields:
+                if row[key] is not None:
+                    row[key] = old_id(row[key])
+            data["tables"][table][index] = json.dumps(row)
+    before = db.execute(text("SELECT * FROM user_roles ORDER BY user_id,role_id")).all()
+    inserted, stats = restore(db, data)
+    assert sum(inserted.values()) == sum(map(len, data["tables"].values()))
+    assert stats == {"reports": 1, "revisions": 3, "evidence": 3, "requests": 2, "steps": 4, "legacy_tasks": 0}
+    assert not any(restore(db, data)[0].values())
+    assert db.execute(text("SELECT * FROM user_roles ORDER BY user_id,role_id")).all() == before
+    assert db.scalar(text("SELECT u.login_id FROM wn_report r JOIN users u ON u.id=r.created_by")) == AUTHOR
+    assert db.execute(text("""
+        SELECT u.login_id, s.decision, s.reason_text FROM wn_approval_step s
+        JOIN users u ON u.id=s.approver_id JOIN wn_approval_request a ON a.id=s.request_id
+        JOIN wn_report_revision v ON v.id=a.revision_id ORDER BY v.revision_no,s.step_no
+    """)).all() == [(FIRST, "approved", None), (SECOND, "rejected", "근거 확인 요청"),
+                    (FIRST, "approved", None), (SECOND, "approved", None)]
+    rows = data["tables"]["public.wn_report"]
+    original = json.loads(rows[0])
+    rows[0] = json.dumps({**original, "title": "changed"})
+    with pytest.raises(TransferError, match="conflict"), db.begin_nested():
+        restore(db, data)
+    assert db.scalar(text("SELECT title FROM wn_report")) == original["title"]
+
+
+@pytest.mark.parametrize(("table", "mutation", "error"), [
+    ("public.wn_report_revision", {"body_markdown": "altered"}, "content mismatch"),
+    ("public.wn_approval_step", {"step_no": 3}, "step or revision"),
+    ("public.wn_report_evidence", {"source_id": "absent"}, "evidence"),
+    ("public.wn_report", {"unrecognized": "field"}, "columns"),
+])
+def test_restore_refuses_broken_links_atomically(db, archive, table, mutation, error):
+    rows = archive["tables"][table]
+    for index, raw in enumerate(rows):
+        row = json.loads(raw)
+        if table == "public.wn_report_revision" and row["revision_no"] == 0:
+            continue
+        if table == "public.wn_report_evidence":
+            original = next(json.loads(r)["id"] for r in archive["tables"]["public.wn_report_revision"]
+                            if json.loads(r)["revision_no"] == 0)
+            if row["revision_id"] != original:
+                continue
+        rows[index] = json.dumps({**row, **mutation})
+        break
+    with pytest.raises(TransferError, match=error), db.begin_nested():
+        restore(db, archive)
+    assert not db.scalar(text("SELECT count(*) FROM wn_log.inf_telemetry"))
+    assert not db.scalar(text("SELECT count(*) FROM wn_report"))
+    assert not db.scalar(text("SELECT count(*) FROM wn_approval_step"))
+
+
+def test_reject_missing_actor_and_wrong_dataset(db, archive, monkeypatch):
+    monkeypatch.setattr(settings, "watch_log_dataset", "production")
+    with pytest.raises(TransferError, match="separate demo"):
+        restore(db, archive)
+    monkeypatch.setattr(settings, "watch_log_dataset", "demo")
+    db.execute(text("UPDATE users SET is_active=false WHERE login_id=:login"), {"login": SECOND})
+    with pytest.raises(TransferError, match="accounts"):
+        restore(db, archive)
+    assert not db.scalar(text("SELECT count(*) FROM wn_report"))
+
+
+def test_legacy_system_task_requires_its_original_body_digest(db, make_user):
+    author, first = (make_user(name).id for name in (AUTHOR, FIRST))
+    db.execute(text("""
+        INSERT INTO wn_report(id,report_no,kind,report_date,title)
+        VALUES(gen_random_uuid(),'RPT-D-20261001','daily','2026-10-01','할 일 예제')
+    """))
+    revision = db.scalar(text("""
+        INSERT INTO wn_report_revision(id,report_id,revision_no,title,body_markdown,source_type,status)
+        SELECT gen_random_uuid(),id,0,title,'예시','system','approval_pending' FROM wn_report RETURNING id
+    """))
+    request = db.scalar(text("""
+        INSERT INTO wn_approval_request(id,revision_id,requested_by,status,content_digest,hash_scope)
+        VALUES(gen_random_uuid(),:id,:author,'pending',:digest,'content_only') RETURNING id
+    """), {"id": revision, "author": author, "digest": sha256("예시".encode()).hexdigest()})
+    db.execute(text("""
+        INSERT INTO wn_approval_step(id,request_id,step_no,approver_id)
+        VALUES(gen_random_uuid(),:request,1,:first)
+    """), {"request": request, "first": first})
+    assert verify_links(db)["legacy_tasks"] == 1
+    db.execute(text("UPDATE wn_report_revision SET body_markdown='changed'"))
+    with pytest.raises(TransferError, match="content mismatch"):
+        verify_links(db)
+
+
+def test_cli_rejects_development_target_before_opening_file(tmp_path):
+    with pytest.raises(TransferError, match="target"):
+        main(["apply", str(tmp_path / "missing.gz"), "--target", "watchnyang_service"])
+
+
+def test_reject_other_live_records(db):
+    db.execute(text("""
+        INSERT INTO wn_log.sec_event_log (event_id,occurred_at,service_id,event_name,level,payload)
+        VALUES (gen_random_uuid(),now(),'watchnyang-replay','test','INFO','{"environment":"production"}')
+    """))
+    with pytest.raises(TransferError, match="Unknown security"):
+        capture(db)
+
+
+@pytest.mark.parametrize(("day", "service", "provider", "expected"), [
+    ("2026-12-17", "maemusae-api", "synthetic", "available"),
+    ("2026-12-16", "maemusae-api", "synthetic", "not_found"),
+    ("2026-12-17", "other-service", "synthetic", "not_found"),
+    ("2026-12-17", "maemusae-api", "service", "not_found"),
+])
+def test_incident_metric_is_scoped_by_service_dataset_and_kst_day(db, day, service, provider, expected):
+    case = _case(db, CASE, dataset="demo")
+    db.execute(text("""
+        UPDATE wn_log.incident SET detected_at='2026-12-16 15:00:00+00' WHERE id=:id
+    """), {"id": case})
+    db.execute(text("""
+        INSERT INTO wn_log.daily_lookup_run(report_date,status,started_at,finished_at)
+        VALUES (:day,'complete',now(),now())
+    """), {"day": day})
+    collection = db.scalar(text("""
+        INSERT INTO wn_log.daily_collection(report_date,category,service,period_start,period_end,status,provider)
+        VALUES (:day,'application',:service,now()-interval '1 day',now(),'complete',:provider) RETURNING id
+    """), {"day": day, "service": service, "provider": provider})
+    metric = db.scalar(text("""
+        INSERT INTO wn_log.daily_metric(collection_id,metric_name,value,unit,status)
+        VALUES (:cid,'http_5xx_rate',2.5,'%','available') RETURNING id
+    """), {"cid": collection})
+    refs = [{"source_type": "metric_aggregate", "source_id": str(metric), "source_system": "local_demo"}]
+    enrich(refs, incident_id=CASE, final=True, db=db)
+    assert refs[0]["source_status"] == expected
+    if expected == "available":
+        assert refs[0]["detail"]["id"] == metric
+    else:
+        assert refs[0]["detail"] is None
