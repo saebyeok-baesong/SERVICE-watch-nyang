@@ -8,7 +8,7 @@ import { createContext, useContext, useEffect, useState } from "react";
 import { WatchLogin } from "@/app/login/view";
 import { LoadingState, useAuth, useLogout } from "@/meerkit";
 
-import { REPORTS, REPORT_DATE, STATUS_COLOR, STATUS_LABEL, URGENT_DRAFT, docNo, type ReportStatus, type Role } from "../_data";
+import { REPORT_DATE, STATUS_COLOR, STATUS_LABEL, docNo, type ReportStatus, type Role } from "../_data";
 import { useHomeCollectionOverview } from "../homeData";
 
 import "../watch.css";
@@ -41,21 +41,13 @@ export function usePublishReportStatus(value: ReportStatus, note?: string, step?
 const HEADER_TITLES: Record<string, { title: string; sub: string }> = {
   "/watch/home2": { title: "홈2", sub: `${REPORT_DATE} (KST) · 대시보드 구성안 시안` },
   "/watch/logs": { title: "로그", sub: "시각은 한국 시간으로 표시" },
-  "/watch/reports": { title: "보고서", sub: "승인된 보고서만 전달됩니다" },
+  "/watch/reports": { title: "보고서", sub: "일일 종합 · 긴급 장애 조치" },
   "/watch/settings": { title: "설정", sub: "관리자만 볼 수 있습니다. 바꾼 내용은 모두 기록에 남습니다" },
 };
 
-// 보고서 상세 화면은 종류별로 제목을 하나로 통일하고("○○ 상세 조회"), 번호·기간과 상태값을 옆에 둔다
-const KIND_NAME: Record<string, string> = { 일일: "일일 종합 보고서", 긴급: "긴급 장애 조치 보고서" };
-
-
-function reportHeader(pathname: string): { title: string; sub: string; status: ReportStatus | null; step?: number; doc?: { id: string; version: number; rest: string } } | null {
-  const m = pathname.match(/^\/watch\/reports\/([^/]+)(\/read)?$/);
-  if (!m) return null;
-  const row = REPORTS.find((r) => r.report_id === decodeURIComponent(m[1]));
-  if (!row) return { title: "보고서 상세 조회", sub: "보고서를 찾을 수 없습니다", status: null };
-  const stage = row.report_id === URGENT_DRAFT.id ? ` · ${URGENT_DRAFT.stage}` : "";
-  return { title: `${KIND_NAME[row.kind] ?? "보고서"} 상세 조회`, sub: `${docNo(row.report_id, row.version)} · ${row.period}${stage}`, status: row.status, step: row.step, doc: { id: row.report_id, version: row.version, rest: ` · ${row.period}${stage}` } };
+function reportHeader(pathname: string) {
+  if (!pathname.startsWith("/watch/reports/")) return null;
+  return { title: "보고서 상세 조회", sub: "" };
 }
 
 function HeaderBar({ name }: { name: string }) {

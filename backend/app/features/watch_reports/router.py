@@ -1,16 +1,21 @@
-"""Authenticated dashboard and log reads from the service database."""
+"""Authenticated dashboard, logs and report management from the service database."""
 
 from datetime import date
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.audit.service import record_event
 from app.core.database import get_db
 from app.core.principal import Principal, require_login
 from app.features.watch_demo import home
 from app.features.watch_demo.log_events import log_dataset
 from app.features.watch_demo.log_roles import authorized_log_area
+from app.features.watch_reports import editing, versions
+from app.features.watch_reports.sanitization import safe_text
 
 router = APIRouter(prefix="/watch", dependencies=[Depends(require_login)])
 
@@ -56,3 +61,152 @@ def dashboard_reports(response: Response, principal: Login, db: Database, daily_
     response.headers["Cache-Control"] = "private, no-store"
     with home.log_read_errors():
         return home.read_report_list(db, principal, daily_date=daily_date)
+
+
+def audited(db, principal, number, event, result):
+    record_event(db, event_name=f"report.{event}", category="audit", actor_user_id=principal.user_id,
+                 resource_type="report", resource_id=number, commit=False)
+    db.commit()
+    return result
+
+
+def _analysis_attempts(db: Session, revision_id):
+    # Only report-owned metadata, never the prompts, request payload or original log attributes.
+    return db.execute(text("""
+        SELECT a.attempt_no, a.status, a.started_at, a.finished_at, a.error_code, a.citation_errors,
+               i.captured_at, jsonb_array_length(i.sources) AS source_count
+        FROM wn_reporting.ai_report_attempt a
+        JOIN wn_reporting.ai_report_input i ON i.report_no=a.report_no
+        WHERE EXISTS (
+            SELECT 1 FROM wn_reporting.ai_report_attempt ok
+            WHERE ok.report_no=a.report_no AND ok.status='succeeded' AND ok.revision_id=:revision_id
+        )
+        ORDER BY a.attempt_no
+    """), {"revision_id": revision_id}).mappings().all()
+
+
+@router.get("/reports", tags=["watch-reports"])
+def report_menu(response: Response, db: Database, principal: Login):
+    response.headers["Cache-Control"] = "private, no-store"
+    with home.log_read_errors():
+        return home.read_report_menu(db, principal)
+
+
+def _workflow(db, row, principal):
+    try:
+        access = editing.workflow_access(db, row["report_no"], principal)
+    except HTTPException as exc:
+        if exc.status_code in (403, 404):
+            return None
+        raise
+    if access.visible is not None and row["revision_no"] not in access.visible:
+        return None
+    author = access.actor == "author" and not access.approved
+    return {
+        "actor": access.actor,
+        "analysis": author and bool(_analysis_attempts(db, access.original_id)),
+        "editing": editing.editing_state(db, row["report_no"], principal.user_id) if author else None,
+    }
+
+
+@router.get("/reports/{report_no}", tags=["watch-reports"])
+def report_detail(report_no: str, response: Response, principal: Login, db: Database):
+    response.headers["Cache-Control"] = "private, no-store"
+    with home.log_read_errors():
+        completed = home.approved_documents(db, report_no=report_no, user_id=principal.user_id)
+        if completed:
+            row = dict(completed[0])
+            if not row.pop("can_read"):
+                record_event(db, event_name="report.approved_document_read", category="audit",
+                             actor_user_id=principal.user_id, resource_type="report_revision",
+                             resource_id=str(row["revision_id"]), outcome="failure", level="WARN",
+                             error_code="REPORT_PARTICIPANT_REQUIRED")
+                raise HTTPException(403, "해당 승인본을 열람할 권한이 없습니다.")
+            row["pending_step"] = None
+        else:
+            available = home._accessible_reports(db, principal, report_no=report_no)
+            if not available:
+                raise HTTPException(404, "보고서를 찾을 수 없습니다.")
+            row = dict(available[0])
+            row.pop("my_task")
+        revision = row.pop("revision_id")
+        content, evidence = versions.read_revision_content(db, revision)
+        if row["status"] == "rejected":
+            content["rejection_reason"] = versions.read_rejection_reason(db, revision)
+        result = {"report": {**row, **content}, "evidence": evidence, "workflow": _workflow(db, row, principal)}
+        record_event(db, event_name="report.approved_document_read" if completed else "report.detail_read",
+                     category="audit", actor_user_id=principal.user_id, resource_type="report_revision",
+                     resource_id=str(revision))
+        return result
+
+
+@router.get("/reports/{report_no}/versions", tags=["watch-reports"])
+def version_history(report_no: str, response: Response, db: Database, principal: Login):
+    response.headers["Cache-Control"] = "private, no-store"
+    with home.log_read_errors():
+        access = editing.workflow_access(db, report_no, principal)
+        author_id = principal.user_id if access.actor == "author" and not access.approved else None
+        result = versions.version_history(db, report_no, visible=access.visible, author_id=author_id)
+        return audited(db, principal, report_no, "versions_read", result)
+
+
+@router.get("/reports/{report_no}/evidence-options", tags=["watch-reports"])
+def evidence_options(report_no: str, revision_no: Annotated[int, Query(ge=1, le=999)],
+                     response: Response, db: Database, principal: Login):
+    response.headers["Cache-Control"] = "private, no-store"
+    with home.log_read_errors():
+        editing.author_access(db, report_no, principal)
+        state = editing.editing_state(db, report_no, principal.user_id)
+        if not state["editable"] or state["revision_no"] != revision_no:
+            raise HTTPException(409, "수정 가능한 최신 판을 열어 주세요.")
+        result = {"events": editing.report_event_rows(db, report_no)}
+        return audited(db, principal, report_no, "evidence_options_read", result)
+
+
+@router.post("/reports/{report_no}/approval", tags=["watch-reports"])
+def change_version(report_no: str, action: editing.VersionAction, response: Response, db: Database, principal: Login):
+    """The existing workflow endpoint currently accepts authoring commands only."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        result = editing.change_version(db, report_no, principal, action)
+        db.commit()
+        return result
+    except (RuntimeError, SQLAlchemyError) as exc:
+        db.rollback()
+        raise HTTPException(503, "보고서 변경을 저장하지 못했습니다.") from exc
+
+
+@router.get("/reports/{report_no}/analysis", tags=["watch-reports"])
+def analysis_history(report_no: str, response: Response, principal: Login, db: Database):
+    response.headers["Cache-Control"] = "private, no-store"
+    with home.log_read_errors():
+        access = editing.author_access(db, report_no, principal)
+        attempts = _analysis_attempts(db, access.original_id)
+        # Bind both sides of the analysis view to 000 even if the current human revision has new citations.
+        sources = db.scalar(text("""
+            SELECT i.sources FROM wn_reporting.ai_report_input i
+            JOIN wn_reporting.ai_report_attempt a USING (report_no)
+            WHERE a.revision_id=:revision AND a.status='succeeded' AND i.report_no=:number
+        """), {"revision": access.original_id, "number": report_no}) or []
+        logs = []
+        for row in sources:
+            if not isinstance(row, dict) or not isinstance(row.get("source_id"), str):
+                continue
+            if row.get("source_type") not in ("event", "security_event"):
+                continue
+            logs.append({
+                "id": row["source_id"],
+                "name": safe_text(row.get("event")) if isinstance(row.get("event"), str) else "",
+                "summary": safe_text(row.get("summary")) if isinstance(row.get("summary"), str) else "",
+                "occurred_at": row.get("time") if isinstance(row.get("time"), str) else None,
+            })
+        evidence = db.execute(text("""
+            SELECT ref_label, source_id, masked_excerpt FROM wn_report_evidence
+            WHERE revision_id=:revision ORDER BY length(ref_label),ref_label
+        """), {"revision": access.original_id}).mappings()
+        result = {
+            "attempts": [dict(row) for row in attempts],
+            "original": {"logs": logs},
+            "evidence": [dict(row) for row in evidence],
+        }
+        return audited(db, principal, report_no, "analysis_read", result)

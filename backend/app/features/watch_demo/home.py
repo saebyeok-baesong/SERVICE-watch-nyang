@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 from fastapi import HTTPException, Response
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -415,7 +415,7 @@ def _accessible_reports(db: Session, principal: Principal, *, report_no: str | N
                 ))
             )
         )
-        SELECT a.report_no, a.kind, a.report_date, a.revision_no, a.title,
+        SELECT a.report_no, a.kind, a.report_date, a.revision_id, a.revision_no, a.title,
                a.report_stage, a.status, a.created_at,
                pending.step_no AS pending_step,
                CASE WHEN NOT EXISTS (
@@ -448,12 +448,78 @@ def _accessible_reports(db: Session, principal: Principal, *, report_no: str | N
     }).mappings().all()
 
 
+def approved_documents(db: Session, *, user_id: int | None = None, report_no: str | None = None):
+    """Resolve the exact revision approved by a completed request."""
+    query = text("""
+        SELECT DISTINCT ON (r.report_no)
+            r.report_no, r.kind, r.report_date, v.id AS revision_id, v.revision_no, v.title,
+            v.report_stage, v.status, v.created_at, a.id AS approval_request_id,
+            finalized.decided_at AS approved_at,
+            (a.requested_by=CAST(:user_id AS integer) OR finalized.in_line) AS can_read
+        FROM wn_report r
+        JOIN wn_report_revision v ON v.report_id=r.id AND v.status='approved'
+        JOIN wn_approval_request a ON a.revision_id=v.id AND a.status='approved'
+        JOIN LATERAL (
+            SELECT max(s.decided_at) FILTER (WHERE s.action IN ('final','final_and_send')) AS decided_at,
+                   bool_or(s.approver_id=CAST(:user_id AS integer)) AS in_line
+            FROM wn_approval_step s
+            WHERE s.request_id=a.id AND s.decision='approved' AND s.decided_at IS NOT NULL
+              AND s.action IN ('next','final','final_and_send')
+        ) finalized ON finalized.decided_at IS NOT NULL
+        WHERE v.deleted_yn='N' AND (CAST(:report_no AS text) IS NULL OR r.report_no=:report_no)
+        ORDER BY r.report_no DESC, v.revision_no DESC, finalized.decided_at DESC, a.id
+    """)
+    try:
+        return db.execute(query, {"user_id": user_id, "report_no": report_no}).mappings().all()
+    except OperationalError as exc:
+        raise HTTPException(
+            503, "보고서 DB에 연결할 수 없습니다.",
+            headers={"X-Watch-Error": "DB_UNAVAILABLE", "Cache-Control": "private, no-store"},
+        ) from exc
+    except SQLAlchemyError as exc:
+        raise HTTPException(503, "승인본을 조회하지 못했습니다.") from exc
+
+
 def can_open_report(db: Session, principal: Principal, report_no: str) -> bool:
+    """Apply the same participant restriction as read_report_detail, without opening the document."""
+    approved = approved_documents(db, user_id=principal.user_id, report_no=report_no)
+    if approved:
+        return bool(approved[0]["can_read"])
     return bool(_accessible_reports(db, principal, report_no=report_no))
 
 
+def visible_reports(db: Session, principal: Principal):
+    """The dashboard, list and detail resolve the same completed approval."""
+    approved = {r["report_no"]: r for r in approved_documents(db, user_id=principal.user_id)}
+    rows = [dict(row) for row in _accessible_reports(db, principal) if row["report_no"] not in approved]
+    for item in approved.values():
+        if item["can_read"]:
+            row = dict(item)
+            row.pop("can_read")
+            row.pop("approved_at")
+            row.pop("approval_request_id")
+            rows.append({**row, "my_task": None, "pending_step": None})
+    for row in rows:
+        row.pop("revision_id")
+    return rows
+
+
+def _report_menu_sort_key(row: dict) -> tuple[bool, str, int]:
+    if row["kind"] == "daily":
+        return True, row["report_no"], row["revision_no"]
+    # RPT-I-{영역}-YYYYMMDD-NNN에서 판 번호와 별개인 사건 순번을 읽는다.
+    _, incident_day, sequence = row["report_no"].rsplit("-", 2)
+    return False, incident_day, int(sequence)
+
+
+def read_report_menu(db: Session, principal: Principal):
+    rows = visible_reports(db, principal)
+    rows.sort(key=_report_menu_sort_key, reverse=True)
+    return {"reports": rows}
+
+
 def read_report_list(db: Session, principal: Principal, *, daily_date: date | None = None):
-    rows = _accessible_reports(db, principal)
+    rows = visible_reports(db, principal)
     daily_missing = None
     if daily_date is not None:
         daily_missing = not db.scalar(text("""
@@ -462,4 +528,4 @@ def read_report_list(db: Session, principal: Principal, *, daily_date: date | No
                 WHERE r.kind='daily' AND r.report_date=:day AND v.deleted_yn='N'
             )
         """), {"day": daily_date})
-    return {"reports": [dict(row) for row in rows], "daily_missing": daily_missing}
+    return {"reports": rows, "daily_missing": daily_missing}
