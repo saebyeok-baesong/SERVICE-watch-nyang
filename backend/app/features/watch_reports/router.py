@@ -1,7 +1,7 @@
 """Authenticated dashboard, logs and report management from the service database."""
 
 from datetime import date
-from typing import Annotated
+from typing import Annotated, Never
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import text
@@ -15,7 +15,9 @@ from app.features.watch_demo import home
 from app.features.watch_demo.log_events import log_dataset
 from app.features.watch_demo.log_roles import authorized_log_area
 from app.features.watch_reports import approval, audit_history, editing, versions
+from app.features.watch_reports.pdf import render_approved_pdf
 from app.features.watch_reports.sanitization import safe_text
+from app.features.watch_reports.snapshot import approval_citations, approval_digest
 
 router = APIRouter(prefix="/watch", dependencies=[Depends(require_login)])
 router.include_router(audit_history.router)
@@ -93,6 +95,75 @@ def report_menu(response: Response, db: Database, principal: Login):
         return home.read_report_menu(db, principal)
 
 
+@router.get("/reports/approved", tags=["watch-reports"])
+def approved_report_list(response: Response, db: Database, principal: Login):
+    """Show download-only entries without extending access to the interactive detail."""
+    response.headers["Cache-Control"] = "private, no-store"
+    reports = []
+    for row in home.approved_documents(db, user_id=principal.user_id):
+        can_download = home.can_download_pdf(row, principal)
+        if row["can_read"] or can_download:
+            item = {key: row[key] for key in ("report_no", "kind", "title", "revision_no", "approved_at", "can_read")}
+            reports.append({**item, "can_download": can_download})
+    return {"reports": reports}
+
+
+@router.get(
+    "/reports/{report_no}/pdf", tags=["watch-reports"], response_class=Response,
+    responses={200: {"content": {"application/pdf": {}}}},
+)
+def approved_pdf(
+    report_no: str, principal: Login, db: Database,
+    revision_no: Annotated[int | None, Query(ge=0, le=999)] = None,
+):
+    """Resolve the final approval independently of the requested revision or client role."""
+    with home.log_read_errors():
+        return _download_pdf(db, principal, report_no, revision_no)
+
+
+def _download_pdf(db: Session, principal: Principal, report_no: str, revision_no: int | None):
+    rows = home.approved_documents(db, user_id=principal.user_id, report_no=report_no)
+    row = rows[0] if rows else None
+    headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+    audit = {
+        "event_name": "report.approved_pdf_download", "category": "audit", "actor_user_id": principal.user_id,
+        "resource_type": "report_revision" if row else "report",
+        "resource_id": str(row["revision_id"]) if row else report_no,
+    }
+
+    def deny(status: int, code: str, message: str) -> Never:
+        record_event(db, **audit, outcome="failure", level="WARN", error_code=code)
+        raise HTTPException(status, message, headers=headers) from None
+
+    if not row:
+        deny(404, "APPROVED_REPORT_NOT_FOUND", "최종 승인된 보고서를 찾을 수 없습니다.")
+    if not home.can_download_pdf(row, principal):
+        deny(403, "REPORT_PDF_FORBIDDEN", "이 승인본의 PDF를 내려받을 권한이 없습니다.")
+    if revision_no is not None and revision_no != row["revision_no"]:
+        deny(409, "REPORT_PDF_VERSION_CHANGED", "최종 승인된 판을 다시 확인해 주세요.")
+
+    # Export the saved package only. Live log enrichment can change after approval.
+    content = db.execute(text("""
+        SELECT v.title, v.body_markdown, v.appendix_markdown, a.content_digest
+        FROM wn_report_revision v JOIN wn_approval_request a ON a.revision_id=v.id
+        WHERE v.id=:revision AND a.id=:request AND v.status='approved' AND a.status='approved'
+          AND v.deleted_yn='N'
+    """), {"revision": row["revision_id"], "request": row["approval_request_id"]}).mappings().one_or_none()
+    citations = approval_citations(db, row["revision_id"])
+    if not content or approval_digest(content, citations) != content["content_digest"]:
+        deny(409, "REPORT_PDF_MISMATCH", "결재 원본과 일치하지 않아 PDF를 만들 수 없습니다.")
+
+    document_no = f"{row['report_no']}-{row['revision_no']:03d}"
+    try:
+        pdf = render_approved_pdf({**row, **content}, citations, document_no)
+    except Exception:  # noqa: BLE001
+        # Rendering exceptions can contain document text. Never return it or log it.
+        deny(500, "REPORT_PDF_RENDER_FAILED", "PDF를 만들 수 없습니다.")
+    record_event(db, **audit)
+    headers["Content-Disposition"] = f'attachment; filename="{document_no}.pdf"'
+    return Response(content=pdf, media_type="application/pdf", headers=headers)
+
+
 def _workflow(db, row, principal):
     try:
         access = editing.workflow_access(db, row["report_no"], principal)
@@ -123,6 +194,8 @@ def report_detail(report_no: str, response: Response, principal: Login, db: Data
                              resource_id=str(row["revision_id"]), outcome="failure", level="WARN",
                              error_code="REPORT_PARTICIPANT_REQUIRED")
                 raise HTTPException(403, "해당 승인본을 열람할 권한이 없습니다.")
+            row["can_download"] = home.can_download_pdf(row, principal)
+            row.pop("pdf_participant")
             row["pending_step"] = None
         else:
             available = home._accessible_reports(db, principal, report_no=report_no)

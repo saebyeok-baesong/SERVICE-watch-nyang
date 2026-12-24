@@ -28,6 +28,7 @@ export type ReportDocumentData = {
   resubmitted?: boolean;
   report_stage: string | null;
   approved_at?: string;
+  can_download?: boolean;
   rejection_reason?: string | null;
   source_type?: string;
   body_markdown: string;

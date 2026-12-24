@@ -9,6 +9,7 @@ import { useSearchParams } from "next/navigation";
 import { useAuthDialog } from "@/meerkit";
 import { readReport, useWatchReadAccess } from "../../_components/readAccess";
 import { reportDisplayTitle } from "../../reportTitle";
+import { ReportPdfButton } from "../ReportPdfButton";
 import { ReportAnalysis, type Workflow, type ReportEvidence } from "./ReportAnalysis";
 import { ReportDocument, type ReportDocumentData, type TimelineLayout } from "./ReportDocument";
 
@@ -197,6 +198,8 @@ export function ReportView({ reportNo, readOnly = false }: {
   return <div className="mx-auto max-w-[1250px] pb-10">
     <div className="mb-5 flex max-w-[980px] flex-wrap items-center justify-between gap-2">
       <Link href="/watch/reports" className="inline-flex items-center gap-1.5 text-sm text-(--wn-muted) hover:text-(--wn-navy)"><ArrowLeft className="size-4" />보고서 목록으로 돌아가기</Link>
+      {access.canRead && report.isSuccess && title?.status === "approved" && (readOnly || !view || view === "report")
+        ? <ReportPdfButton key={title.report_no} report={title} /> : null}
     </div>
     {access.isLoading ? <p role="status" className="wn-card-surface border border-(--wn-line) bg-white p-6 text-sm text-(--wn-muted)">로그인 상태를 확인하고 있습니다.</p> : access.needsLogin ? <section className="wn-card-surface border border-(--wn-line) bg-white p-6"><h1 className="text-lg font-semibold">로그인이 필요합니다</h1><p className="mt-2 text-sm text-(--wn-muted)">보고서 본문과 근거는 권한이 있는 로그인 계정만 볼 수 있습니다.</p><button type="button" onClick={() => openAuth("login")} className="mt-4 rounded bg-(--wn-navy) px-4 py-2 text-sm text-white">로그인</button></section> : access.accountUnavailable ? <p role="alert" className="wn-card-surface border border-(--wn-line) bg-white p-6 text-sm text-(--wn-danger)">계정 정보를 확인할 수 없습니다. 다시 로그인해 주세요.</p> : report.isLoading ? <p role="status" className="wn-card-surface border border-(--wn-line) bg-white p-6 text-sm text-(--wn-muted)">보고서를 불러오고 있습니다.</p> : report.isError ? (
       <section role="alert" className="wn-card-surface border border-(--wn-line) bg-white p-6">

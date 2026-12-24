@@ -19,6 +19,7 @@ from app.features.watch_demo.log_events import CASE_NUMBER, LogDataset
 from app.features.watch_demo.log_roles import LogArea
 from app.features.watch_demo.report_roles import REPORT_ROLES
 from app.features.watch_reports.sanitization import safe_text
+from app.features.watch_reports.snapshot import valid_report_stage
 
 LOG_PAGE_SIZE = 25
 # The original security replay fixture uses production as its simulated environment.
@@ -461,7 +462,9 @@ def approved_documents(db: Session, *, user_id: int | None = None, report_no: st
             r.report_no, r.kind, r.report_date, v.id AS revision_id, v.revision_no, v.title,
             v.report_stage, v.status, v.created_at, a.id AS approval_request_id,
             finalized.decided_at AS approved_at,
-            (a.requested_by=CAST(:user_id AS integer) OR finalized.in_line) AS can_read
+            (a.requested_by=CAST(:user_id AS integer) OR finalized.in_line) AS can_read,
+            (COALESCE(v.created_by, r.created_by)=CAST(:user_id AS integer)
+             OR finalized.in_line) AS pdf_participant
         FROM wn_report r
         JOIN wn_report_revision v ON v.report_id=r.id AND v.status='approved'
         JOIN wn_approval_request a ON a.revision_id=v.id AND a.status='approved'
@@ -486,6 +489,14 @@ def approved_documents(db: Session, *, user_id: int | None = None, report_no: st
         raise HTTPException(503, "승인본을 조회하지 못했습니다.") from exc
 
 
+def can_download_pdf(row, principal: Principal) -> bool:
+    """Only call with the exact finalized revision selected by approved_documents."""
+    return (
+        row["revision_no"] > 0 and valid_report_stage(row["kind"], row)
+        and (ADMIN_ROLE in principal.roles or bool(row["pdf_participant"]))
+    )
+
+
 def can_open_report(db: Session, principal: Principal, report_no: str) -> bool:
     """Apply the same participant restriction as read_report_detail, without opening the document."""
     approved = approved_documents(db, user_id=principal.user_id, report_no=report_no)
@@ -502,6 +513,7 @@ def visible_reports(db: Session, principal: Principal):
         if item["can_read"]:
             row = dict(item)
             row.pop("can_read")
+            row.pop("pdf_participant")
             row.pop("approved_at")
             row.pop("approval_request_id")
             rows.append({**row, "my_task": None, "pending_step": None})

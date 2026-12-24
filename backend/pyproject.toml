@@ -23,6 +23,7 @@ dependencies = [
     "pydantic[email]>=2.14.1",
     "pyjwt>=2.15.1",
     "python-multipart>=0.0.32",
+    "reportlab>=4.4.10,<5",
     "sqlalchemy>=2.1.5",
     "uvicorn[standard]>=0.54.0",
 ]
@@ -37,6 +38,7 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "httpx>=0.28.1",
+    "pypdf>=6,<8",
     "pytest>=9.1.1",
     "ruff>=0.17.1",
 ]
