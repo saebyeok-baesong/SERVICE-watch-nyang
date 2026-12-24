@@ -22,7 +22,10 @@ const TABS = [
 
 const INCIDENT_PREFIX = { infrastructure: /^RPT-I-(?:INF|INC)-/, security: /^RPT-I-SEC-/ } as const;
 
-type ReportRow = Omit<HomeReport, "my_task"> & { created_at: string };
+type ReportRow = Omit<HomeReport, "my_task"> & {
+  created_at: string;
+  author_name: string | null;
+};
 type ApprovedReport = Pick<HomeReport, "report_no" | "revision_no" | "title"> & {
   can_read: boolean;
   can_download: boolean;
@@ -115,38 +118,37 @@ export function ReportsView() {
             ? `열람할 수 있는 ${areaLabel[area]} 긴급 보고서가 없습니다.`
             : "열람할 수 있는 보고서가 없습니다."}
         </p></Card>
-        : <Card className="overflow-x-auto p-0">
-        <table className="w-full text-left text-sm">
+        : <Card className="@container overflow-x-auto p-0!">
+        <table className="w-full min-w-[34rem] text-left text-sm">
           <caption className="sr-only">보고서 목록</caption>
           <thead className="border-b border-(--wn-line) bg-(--wn-cream)/50 text-xs text-(--wn-muted)">
             <tr>
-              <th scope="col" className="px-3 py-2 font-medium">문서 번호</th>
-              <th scope="col" className="px-3 py-2 font-medium">제목</th>
-              <th scope="col" className="px-3 py-2 font-medium">상태</th>
-              <th scope="col" className="px-3 py-2 font-medium">버전 저장 시각(KST)</th>
-              <th scope="col" className="px-3 py-2 font-medium"><span className="sr-only">열기</span></th>
+              <th scope="col" className="px-3 py-2 font-medium @max-4xl:hidden">문서 번호</th>
+              <th scope="col" className="px-3 py-2 font-medium">제목<span className="@4xl:hidden"> · 문서 번호</span></th>
+              <th scope="col" className="px-3 py-2 font-medium @max-4xl:w-24">상태</th>
+              <th scope="col" className="whitespace-nowrap px-3 py-2 font-medium @max-4xl:w-32">버전 저장 시각(KST)</th>
+              <th scope="col" className="w-32 px-3 py-2 font-medium @4xl:w-40">작성자</th>
             </tr>
           </thead>
           <tbody>
             {rows.map((report) => (
               <tr key={report.report_no} className="border-b border-(--wn-line) last:border-0">
-                <td className="whitespace-nowrap px-3 py-2 font-mono text-xs">{docNo(report.report_no, report.revision_no)}</td>
-                <td className="px-3 py-2 font-medium">
+                <td className="whitespace-nowrap px-3 py-2 font-mono text-xs @max-4xl:hidden">{docNo(report.report_no, report.revision_no)}</td>
+                <td className="px-3 py-2 font-medium break-keep wrap-anywhere">
                   <Link href={homeReportHref(report)} className="text-(--wn-navy) underline underline-offset-2">
                     {reportDisplayTitle(report)}
                   </Link>
+                  <span className="mt-1 block font-mono text-xs font-normal text-(--wn-muted) @4xl:hidden">
+                    {docNo(report.report_no, report.revision_no)}
+                  </span>
                 </td>
-                <td className="whitespace-nowrap px-3 py-2">
+                <td className="px-3 py-2 break-keep @4xl:whitespace-nowrap">
                   <span className={`text-sm font-bold ${report.status === "rejected" ? "text-(--wn-danger)" : "text-(--wn-ink)"}`}>
                     {homeReportStatus(report)}
                   </span>
                 </td>
-                <td className="whitespace-nowrap px-3 py-2 text-xs tabular-nums">{kst(report.created_at)}</td>
-                <td className="whitespace-nowrap px-3 py-2 text-right">
-                  <Link href={homeReportHref(report)} className="text-xs font-medium text-(--wn-navy) underline underline-offset-2">
-                    상세 조회
-                  </Link>
-                </td>
+                <td className="px-3 py-2 text-xs tabular-nums @4xl:whitespace-nowrap">{kst(report.created_at)}</td>
+                <td className="px-3 py-2 break-keep wrap-anywhere">{report.author_name ?? "—"}</td>
               </tr>
             ))}
           </tbody>
