@@ -4,12 +4,14 @@ import argparse
 import gzip
 import json
 import os
+import re
 from hashlib import sha256
 from pathlib import Path
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
 from app.core.config import settings
@@ -17,11 +19,20 @@ from app.features.watch_demo.home import verified_replay_ids
 from app.features.watch_demo.log_events import log_dataset
 from app.features.watch_reports.report_evidence import enrich
 from app.features.watch_reports.snapshot import approval_citations, approval_digest
+from local_demo.trial_target import (
+    IMPORTED,
+    TransferError,
+    identity,
+    record_trial,
+    target_engine,
+    trial_state,
+    verify_target,
+)
 
 # 0008 widens the report number check. 0009 adds an independent OPS inbox.
 # Neither changes the archive format. Never copy the destination's alert receipts.
-VERSION = "0007_citation_errors"
-COMPATIBLE_SCHEMA = (VERSION, "0008_inf_reports", "0009_wn_alert_receipt")
+VERSION = "trial-v2"
+COMPATIBLE_SCHEMA = ("0007_citation_errors", "0008_inf_reports", "0009_wn_alert_receipt")
 # Fixed projections by table, in FK order. Data files never supply SQL identifiers.
 TABLES = (
     "wn_log.sec_event_log", "wn_log.inf_service_event", "wn_log.inf_telemetry",
@@ -41,10 +52,6 @@ ACTOR_FIELDS = {
     "wn_reporting.ai_report_attempt": ("requested_by",),
 }
 LOGINS = ("wn_security_test", "wn_infra_test", "wn_flow_demo_author", "wn_flow_demo_first", "wn_flow_demo_second")
-
-
-class TransferError(ValueError):
-    pass
 
 
 def check_schema(conn):
@@ -67,12 +74,28 @@ def check_samples(conn):
     }.items():
         if conn.scalar(text(f"SELECT EXISTS(SELECT FROM {table} WHERE {condition})")):
             raise TransferError(f"Unexpected non-demo or unfinished data in {table}")
+    # Preserve a fingerprint of untagged snapshots from the pre-dataset era.
+    # After import no newly unclassified AI input may be silently discarded.
+    legacy = sha256()
+    for raw, row_hash in conn.execute(text("""
+        SELECT request_text, sha256(convert_to(to_jsonb(i)::text, 'UTF8'))
+        FROM wn_reporting.ai_report_input i ORDER BY report_no
+    """)):
+        try:
+            payload = json.loads(raw)
+        except (TypeError, ValueError) as exc:
+            raise TransferError("Unrecognized AI input") from exc
+        # Early local fixtures predate dataset tagging.
+        if not isinstance(payload, dict) or payload.get("dataset", "demo") != "demo":
+            raise TransferError("Unexpected non-demo AI input")
+        if "dataset" not in payload:
+            legacy.update(row_hash)
     legacy_count = conn.scalar(text("""
         SELECT count(*) FROM wn_log.sec_event_log WHERE payload->>'environment' IS DISTINCT FROM 'demo'
     """))
     try:
         if legacy_count == len(verified_replay_ids(conn)):
-            return
+            return legacy.hexdigest()
     except RuntimeError as exc:
         raise TransferError("Unknown security data. Only the original replay fixture is allowed.") from exc
     raise TransferError("Unknown security data. Only the original replay fixture is allowed.")
@@ -86,6 +109,7 @@ def actor_ids(conn, *, lock=False):
 
 
 def capture(conn):
+    _, source_id = identity(conn)
     check_schema(conn)
     check_samples(conn)
     actors = {uid: name for name, uid in actor_ids(conn).items()}
@@ -104,7 +128,7 @@ def capture(conn):
                         if uid not in actors:
                             raise TransferError(f"Account outside the demo allowlist in {table}")
                         used[str(uid)] = actors[uid]
-    return {"version": VERSION, "actors": used, "tables": tables}
+    return {"version": VERSION, "source_cluster": source_id.split(":")[0], "actors": used, "tables": tables}
 
 
 def write_archive(data, path):
@@ -122,7 +146,8 @@ def read_archive(path):
 
 
 def validate_layout(data):
-    if (not isinstance(data, dict) or set(data) != {"version", "tables", "actors"}
+    if (not isinstance(data, dict) or set(data) != {"version", "source_cluster", "tables", "actors"}
+            or not isinstance(data["source_cluster"], str) or not re.fullmatch("[1-9][0-9]{0,19}", data["source_cluster"])
             or data["version"] != VERSION or not isinstance(data["actors"], dict)
             or not isinstance(data["tables"], dict) or set(data["tables"]) != set(TABLES)
             or not all(isinstance(rows, list) for rows in data["tables"].values())):
@@ -148,20 +173,30 @@ def _mapped_rows(conn, table, rows, mapping):
     return "[" + ",".join(mapped) + "]"
 
 
-def restore(conn, data):
+def restore(conn, data, *, target, target_id):
     """Single transaction owned by caller. Only insert missing rows, compare every column."""
     validate_layout(data)
-    if log_dataset() != "demo" or conn.scalar(text("SELECT current_database()")) == "watchnyang_service":
-        raise TransferError("Select a separate demo database")
+    binding = verify_target(conn, target, target_id, source_cluster=data["source_cluster"])
     check_schema(conn)
-    conn.execute(text("SET LOCAL lock_timeout = '5s'"))
     conn.execute(text("LOCK TABLE " + ", ".join(TABLES) + " IN SHARE ROW EXCLUSIVE MODE"))
-    check_samples(conn)
-    target = actor_ids(conn, lock=True)
+    state = trial_state(conn, binding)
+    digest = sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    if state is None:
+        if not any(data["tables"].values()):
+            raise TransferError("Empty trial archive")
+        for table in TABLES:
+            if conn.scalar(text(f"SELECT EXISTS (SELECT FROM {table})")):
+                raise TransferError(f"First trial import requires empty target table {table}")
+    elif state["archive"] != digest:
+        raise TransferError("Archive conflict with the active trial")
+    legacy_inputs = check_samples(conn)
+    if state and state.get("legacy_inputs") != legacy_inputs:
+        raise TransferError("Unclassified AI input changed after trial import")
+    accounts = actor_ids(conn, lock=True)
     names = data["actors"]
-    if not set(names.values()) <= set(target) or len(set(names.values())) != len(names):
+    if not set(names.values()) <= set(accounts) or len(set(names.values())) != len(names):
         raise TransferError("Create the required demo accounts first. No roles or passwords are imported.")
-    mapping = {key: target[name] for key, name in names.items()}
+    mapping = {key: accounts[name] for key, name in names.items()}
     inserted = {}
     for table in TABLES:
         rows = data["tables"][table]
@@ -174,7 +209,7 @@ def restore(conn, data):
         inserted[table] = result.rowcount
         if conn.scalar(text(f"SELECT EXISTS({source} EXCEPT ALL SELECT * FROM {table})"), params):
             raise TransferError(f"Data conflict in {table}. No rows replaced.")
-    check_samples(conn)
+    legacy_inputs = check_samples(conn)
     # PostgreSQL explicit serial values do not advance the sequence. RESTART is transactional.
     for table, column in (("sec_event_log", "id"), ("inf_telemetry", "telemetry_id")):
         if not inserted[f"wn_log.{table}"]:
@@ -183,7 +218,12 @@ def restore(conn, data):
         ceiling = conn.scalar(text(f"SELECT max({column}) FROM wn_log.{table}"))
         if conn.scalar(text(f"SELECT last_value FROM {seq}")) <= ceiling:
             conn.execute(text(f"ALTER SEQUENCE {seq} RESTART WITH {int(ceiling) + 1}"))
-    return inserted, verify_links(conn)
+    verified = verify_links(conn)
+    if state is None:
+        record_trial(conn, IMPORTED, {
+            "target": binding, "archive": digest, "rows": sum(inserted.values()), "legacy_inputs": legacy_inputs,
+        })
+    return inserted, verified
 
 
 def _verify_request(conn, version, request, citations):
@@ -287,32 +327,30 @@ def local_source():
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("mode", choices=("export", "rehearse", "apply"))
     parser.add_argument("file", type=Path)
-    parser.add_argument("--target", help="Explicit name of the dedicated demo database")
+    parser.add_argument("--target", help="Approved service database name")
+    parser.add_argument("--target-id", help="Approved PostgreSQL system_identifier:database_oid")
     args = parser.parse_args(argv)
     if args.mode == "export":
         db = local_source()
         with db.connect() as conn:
             conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+            if identity(conn)[0] != "watchnyang_service":
+                raise TransferError("Unexpected source database")
             data = capture(conn)
+            verified = verify_links(conn)
         write_archive(data, args.file)
         print("Exported", {k: len(v) for k, v in data["tables"].items()})
+        print("Verified", verified)
         return
-    if settings.watch_log_dataset != "demo" or not args.target or args.target == "watchnyang_service":
-        raise TransferError("Explicit WATCH_LOG_DATASET=demo and --target required")
+    db = target_engine(args.target, args.target_id)
     data = read_archive(args.file)
-    db = create_engine(settings.database_url, hide_parameters=True, poolclass=NullPool,
-                       connect_args={"connect_timeout": 5})
-    if db.url.database != args.target:
-        raise TransferError("Target database mismatch")
-    with db.begin() as conn:
-        if conn.scalar(text("SELECT current_database()")) != args.target:
-            raise TransferError("Target database mismatch")
-        counts, verified = restore(conn, data)
+    with Session(db) as conn, conn.begin():
+        counts, verified = restore(conn, data, target=args.target, target_id=args.target_id)
         if args.mode == "rehearse":
-            second, verified_again = restore(conn, data)
+            second, verified_again = restore(conn, data, target=args.target, target_id=args.target_id)
             if any(second.values()) or verified_again != verified:
                 raise TransferError("Second pass was not idempotent")
             conn.rollback()
