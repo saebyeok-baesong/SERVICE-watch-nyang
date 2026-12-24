@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -11,6 +13,9 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     app_env: str = "local"
+    # Only the server may select the dataset. Never retry a failed lookup against a different dataset.
+    watch_log_dataset: Literal["demo", "production"] | None = None
+
     log_level: str = "INFO"
     log_format: str = ""  # json | text. 비우면 APP_ENV=local 은 text, 그 밖은 json
     audit_hmac_key: str = EXAMPLE_AUDIT_HMAC_KEY
