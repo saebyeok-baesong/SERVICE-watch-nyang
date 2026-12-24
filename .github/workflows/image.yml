@@ -1,0 +1,57 @@
+name: image
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  push:
+    runs-on: ubuntu-24.04-arm # EKS 노드가 arm64
+    permissions:
+      contents: read
+      id-token: write # OIDC
+    env:
+      PUSH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.AWS_ECR_PUSH_ROLE_ARN != '' }}
+    strategy:
+      matrix:
+        include:
+          - name: ops-web-api
+            context: backend
+            build_args: ""
+          - name: ops-web
+            context: frontend
+            build_args: |
+              API_PROXY_TARGET=http://web-api.watchnyang.svc:8000
+              NEXT_PUBLIC_SITE_URL=https://watchnyang.click
+    steps:
+      - uses: actions/checkout@v4
+      - if: env.PUSH == 'true'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ECR_PUSH_ROLE_ARN }}
+          aws-region: ap-northeast-2
+      - if: env.PUSH == 'true'
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - uses: docker/setup-buildx-action@v3
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          platforms: linux/arm64
+          push: ${{ env.PUSH == 'true' }}
+          # ECR 은 같은 태그를 다시 받지 않는다
+          tags: ${{ steps.ecr.outputs.registry || 'local' }}/${{ matrix.name }}:${{ github.sha }}
+          build-args: ${{ matrix.build_args }}
+          provenance: false
+      - name: digest
+        if: env.PUSH == 'true'
+        run: echo "${{ matrix.name }} ${{ steps.ecr.outputs.registry }}/${{ matrix.name }}@${{ steps.build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
