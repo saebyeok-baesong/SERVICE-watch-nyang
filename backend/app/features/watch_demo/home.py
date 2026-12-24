@@ -15,9 +15,10 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.principal import ADMIN_ROLE, Principal
-from app.features.watch_demo.log_events import LogDataset
+from app.features.watch_demo.log_events import CASE_NUMBER, LogDataset
 from app.features.watch_demo.log_roles import LogArea
 from app.features.watch_demo.report_roles import REPORT_ROLES
+from app.features.watch_reports.sanitization import safe_text
 
 LOG_PAGE_SIZE = 25
 # The original security replay fixture uses production as its simulated environment.
@@ -318,12 +319,12 @@ def read_home_collection_overview(conn, *, now: datetime | None = None, dataset:
     }
 
 
-HOME_INCIDENTS = text("""
+HOME_INCIDENTS = text(f"""
     WITH bounds AS (
         SELECT CAST(:day AS date)::timestamp AT TIME ZONE 'Asia/Seoul' AS starts_at,
                (CAST(:day AS date) + 1)::timestamp AT TIME ZONE 'Asia/Seoul' AS ends_at
     )
-    SELECT COALESCE(NULLIF(i.display_id, ''), i.source_incident_id) AS incident_id,
+    SELECT {CASE_NUMBER} AS incident_id,
            i.domain, i.title, i.severity, i.status, i.detected_at,
            COALESCE(i.occurred_at, i.detected_at) < bounds.starts_at AS earlier
     FROM wn_log.incident i CROSS JOIN bounds
@@ -357,7 +358,7 @@ def read_dashboard_section(
         outcome: dict[str, list[dict]] = {"open_incidents": [], "completed_incidents": []}
         for row in rows:
             group = "open_incidents" if row["status"] in ("investigating", "mitigating") else "completed_incidents"
-            outcome[group].append(dict(row))
+            outcome[group].append({**row, "title": safe_text(row["title"])})
         return {"report_date": incidents_date.isoformat(), **outcome}
 
     if metrics_date is not None:

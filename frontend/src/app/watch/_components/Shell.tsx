@@ -69,6 +69,7 @@ function HeaderBar({ name }: { name: string }) {
     ? "집계 기준일 확인 중" : collection.isError ? "집계 기준일 확인 실패" : "조회 완료된 데이터 없음";
   const head: { title: string; sub: string; status?: ReportStatus | null; step?: number; doc?: { id: string; version: number; rest: string } } | null = pathname === "/watch"
     ? { title: "종합 현황", sub: basisLabel }
+    : pathname.startsWith("/watch/incidents/") ? { title: "사건·장애 상세", sub: "시각은 한국 시간으로 표시" }
     : HEADER_TITLES[pathname] ?? reportHeader(pathname);
   // 상세 화면이 알려 준 현재 상태(승인·반려 직후)가 있으면 그것을, 없으면 목록의 상태를 쓴다
   const mine = published?.path === pathname ? published : null;
