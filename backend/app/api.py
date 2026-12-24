@@ -21,7 +21,8 @@ def create_api_router() -> APIRouter:
     router.include_router(codes_router)
     router.include_router(codes_admin_router)
     router.include_router(watch_router)
-    router.include_router(ops_notify_router)  # OPS 알림 수신은 사용자 로그인 대신 요청 서명을 검증합니다.
+    # 통합 API(OPS) 장애 알림 수신. 사용자 로그인 대신 HMAC 서명으로 확인합니다
+    router.include_router(ops_notify_router)
     router.include_router(reporting_router)
     router.include_router(incidents_router)
     router.include_router(people.router, prefix="/watch")
