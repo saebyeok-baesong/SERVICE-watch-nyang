@@ -417,19 +417,23 @@ def _accessible_reports(db: Session, principal: Principal, *, report_no: str | N
         )
         SELECT a.report_no, a.kind, a.report_date, a.revision_id, a.revision_no, a.title,
                a.report_stage, a.status, a.created_at,
-               pending.step_no AS pending_step,
+               pending.step_no AS pending_step, COALESCE(pending.resubmitted,false) AS resubmitted,
                CASE WHEN NOT EXISTS (
                    SELECT 1 FROM wn_report_revision newer
                    WHERE newer.report_id=a.report_id AND newer.revision_no>a.revision_no AND newer.deleted_yn='N'
                ) THEN CASE
-                   WHEN pending.approver_id=:user_id THEN 'approve'
-                   WHEN a.status='rejected'
+                   WHEN pending.approver_id=:user_id AND (
+                       (pending.step_no=1 AND :is_first) OR (pending.step_no=2 AND :is_second)
+                   ) THEN 'approve'
+                   WHEN :is_author AND a.status='rejected'
                         AND COALESCE(a.revision_author,a.report_author,rejected.requested_by)=:user_id
                        THEN 'revise'
                END END AS my_task
         FROM accessible a
         LEFT JOIN LATERAL (
-            SELECT ast.step_no, ast.approver_id FROM wn_approval_request ar
+            SELECT ast.step_no, ast.approver_id, prev.request_id IS NOT NULL AS resubmitted
+            FROM wn_approval_request ar
+            LEFT JOIN wn_reporting.approval_resubmission prev ON prev.request_id=ar.id
             JOIN wn_approval_step ast ON ast.request_id=ar.id
             WHERE ar.revision_id=a.revision_id AND ar.status='pending' AND ast.decision='pending'
             ORDER BY ar.requested_at DESC, ast.step_no LIMIT 1
@@ -445,6 +449,8 @@ def _accessible_reports(db: Session, principal: Principal, *, report_no: str | N
         "user_id": principal.user_id, "report_no": report_no,
         "is_admin": ADMIN_ROLE in principal.roles,
         "is_author": REPORT_ROLES["author"][0] in principal.roles,
+        "is_first": REPORT_ROLES["first"][0] in principal.roles,
+        "is_second": REPORT_ROLES["second"][0] in principal.roles,
     }).mappings().all()
 
 

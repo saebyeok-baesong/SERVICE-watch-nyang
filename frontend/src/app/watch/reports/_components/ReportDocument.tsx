@@ -25,6 +25,7 @@ export type ReportDocumentData = {
   title: string;
   status: string;
   pending_step: number | null;
+  resubmitted?: boolean;
   report_stage: string | null;
   approved_at?: string;
   rejection_reason?: string | null;
