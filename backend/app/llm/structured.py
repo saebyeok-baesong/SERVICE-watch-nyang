@@ -10,6 +10,7 @@
 
 import logging
 import time
+from collections.abc import Callable
 from typing import Any
 
 from langchain_core.exceptions import OutputParserException
@@ -41,13 +42,20 @@ def invoke_structured[T: BaseModel](
     variables: dict[str, Any],
     *,
     model: BaseChatModel | None = None,
+    strict_schema: bool = False,
+    validation_error: Callable[[Exception], LLMError | None] | None = None,
 ) -> T:
     limit = llm_settings.llm_max_input_chars
     if _input_chars(variables) > limit:
         raise input_too_long(limit)
 
     model = model or get_chat_model()
-    chain = prompt | model.with_structured_output(schema)
+    # Preserve the provider defaults for callers that do not require strict JSON.
+    structured = (
+        model.with_structured_output(schema, method="json_schema", strict=True)
+        if strict_schema else model.with_structured_output(schema)
+    )
+    chain = prompt | structured
     provider, name = llm_settings.llm_provider, _model_name(model)
     started = time.perf_counter()
     outcome, code = "error", None
@@ -61,7 +69,11 @@ def invoke_structured[T: BaseModel](
                     raise OutputParserException("스키마와 다른 응답")
                 outcome = "ok" if attempt == 0 else "ok_after_retry"
                 return result
-            except _BAD_SHAPE:
+            except _BAD_SHAPE as exc:
+                # Only the terminal failure belongs to this attempt. Keep ordinary retries unchanged.
+                if (validation_error and attempt == llm_settings.llm_output_retries
+                        and (diagnostic := validation_error(exc))):
+                    raise diagnostic from None
                 continue  # 형식이 다르면 다시 묻습니다
         code = "LLM_BAD_OUTPUT"
         raise bad_output()

@@ -2,6 +2,8 @@
 
 from typing import Literal
 
+from sqlalchemy import text
+
 from app.core.config import settings
 
 LogDataset = Literal["demo", "production"]
@@ -52,3 +54,30 @@ EVIDENCE_MATCH = """
 """
 
 CASE_NUMBER = "coalesce(nullif(i.display_id,''),i.source_incident_id)"
+
+
+def evidence_system() -> str:
+    return "local_demo" if log_dataset() == "demo" else "wn_log"
+
+
+def incident_domain(incident_id: str) -> str:
+    return "security" if incident_id.startswith("SEC-") else "infrastructure"
+
+
+def has_recovery(db, incident_id: str, *, event_ids: list[str] | None = None, resolved_at=None) -> bool:
+    """A final report needs a matching recovery. AI retries must also match the frozen input."""
+    return bool(db.scalar(text(EVENTS_CTE + f"""
+        SELECT EXISTS (
+            SELECT 1 FROM wn_log.incident i
+            JOIN wn_log.incident_evidence l ON l.incident_id=i.id
+            JOIN events e ON {EVIDENCE_MATCH}
+            WHERE {CASE_NUMBER}=:incident AND i.domain=:domain
+              AND i.environment=:dataset AND i.status IN ('resolved','closed')
+              AND e.category IN (i.domain,'application','audit') AND e.event_id IS NOT NULL
+              AND i.service=e.service AND l.link_type='recovery'
+              AND e.fields->>'outcome'='success' AND e.occurred_at=i.resolved_at
+              AND (CAST(:ids AS text[]) IS NULL OR e.event_id=ANY(CAST(:ids AS text[])))
+              AND (CAST(:resolved AS timestamptz) IS NULL OR i.resolved_at=CAST(:resolved AS timestamptz))
+        )
+    """), {**event_scope(), "incident": incident_id, "domain": incident_domain(incident_id),
+           "ids": event_ids, "resolved": resolved_at}))
