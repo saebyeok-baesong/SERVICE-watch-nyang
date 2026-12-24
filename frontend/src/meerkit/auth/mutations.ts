@@ -24,6 +24,7 @@ import { setSessionHint } from "./session-hint";
 import { useAuthStore } from "./store";
 
 export function useLogin() {
+  const queryClient = useQueryClient();
   const setAccessToken = useAuthStore((s) => s.setAccessToken);
   const closeDialog = useAuthDialog((s) => s.closeDialog);
   const { recordFailure, lockFor, reset } = useLockoutStore.getState();
@@ -31,6 +32,8 @@ export function useLogin() {
     mutationFn: (input: LoginInput) => authApi.login(input),
     onSuccess: ({ access_token }) => {
       reset();
+      queryClient.removeQueries({ queryKey: meKey });
+      queryClient.removeQueries({ queryKey: ["watch"] });
       setAccessToken(access_token);
       setSessionHint(true);
       closeDialog();
@@ -82,6 +85,7 @@ export function useLogout() {
       setAccessToken(null);
       setSessionHint(false);
       queryClient.removeQueries({ queryKey: meKey });
+      queryClient.removeQueries({ queryKey: ["watch"] });
     },
   });
 }
@@ -184,6 +188,7 @@ export function useWithdraw() {
       setAccessToken(null);
       setSessionHint(false);
       queryClient.removeQueries({ queryKey: meKey });
+      queryClient.removeQueries({ queryKey: ["watch"] });
       toast.success("탈퇴했습니다. 이용해 주셔서 감사합니다.");
     },
   });

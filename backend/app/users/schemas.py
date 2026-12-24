@@ -37,7 +37,7 @@ class RoleRead(BaseModel):
 
     id: int = Field(description="역할 번호", examples=[3])
     name: str = Field(
-        validation_alias="code", description="역할 코드: MASTER(관리자), OWNER, VIEWER(기본), WRITER", examples=["VIEWER"]
+        validation_alias="code", description="등록된 역할 코드", examples=["VIEWER"]
     )
 
 
@@ -109,12 +109,15 @@ class UserListItem(UserRead):
 
 
 class RolesUpdate(BaseModel):
-    """회원의 역할을 통째로 바꿉니다 (보낸 목록이 새 역할 전체)."""
+    """기본 역할만 편집하는 멤버 관리 화면과 전체 역할 변경 요청을 구분합니다."""
 
     roles: list[str] = Field(
         min_length=1,
-        description="역할 코드 목록, 1개 이상 (MASTER, OWNER, VIEWER, WRITER)",
+        description="등록된 역할 코드 목록, 1개 이상",
         examples=[["VIEWER", "WRITER"]],
+    )
+    common_only: bool = Field(
+        default=False, strict=True, description="기본 역할 4종만 교체하고 나머지는 유지", examples=[True],
     )
 
 

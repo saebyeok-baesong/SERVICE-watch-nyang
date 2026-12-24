@@ -69,7 +69,7 @@ function Body({ user, onOpenChange, onSubmit, pending, currentUserId }: Omit<Rol
     <>
       <DialogHeader>
         <DialogTitle>역할 변경</DialogTitle>
-        <DialogDescription>이 사용자에게 줄 역할을 모두 선택하세요. 여러 개를 고를 수 있고, 역할에 따라 할 수 있는 일이 달라집니다.</DialogDescription>
+        <DialogDescription>기본 역할을 선택하세요. 여기에 표시되지 않는 와치냥 권한은 그대로 유지됩니다.</DialogDescription>
       </DialogHeader>
 
       <div className="flex items-center gap-3 rounded-2xl border bg-card p-3">

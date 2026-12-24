@@ -1,8 +1,6 @@
-import type { RoleName } from "./roles";
-
 export interface Role {
   id: number;
-  name: RoleName;
+  name: string;
 }
 
 export interface User {

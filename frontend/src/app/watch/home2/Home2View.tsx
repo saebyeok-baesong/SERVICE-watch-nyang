@@ -5,7 +5,7 @@ import { useState } from "react";
 
 import { Card, Pill, useRole } from "../_components/Shell";
 import {
-  AREA_SUMMARY, DAILY_DRAFT, HOME2_PREV, HOME2_TODAY, HOURLY, INCIDENTS, LOGS, REPORTS, REPORT_DATE, ROLES, ROLE_AREA,
+  AREA_SUMMARY, DAILY_DRAFT, HOME2_PREV, HOME2_TODAY, HOURLY, INCIDENTS, LOGS, REPORTS, REPORT_DATE, ROLE_AREA,
   SEVERITY_LABEL, STATUS_COLOR, STATUS_LABEL, docNo, kst, logById,
   type Area, type ReportItem,
 } from "../_data";
@@ -29,7 +29,7 @@ function Delta({ now, prev, unit, lowerIsBetter = true }: { now: number; prev: n
 }
 
 export function Home2View() {
-  const { role, setRole } = useRole();
+  const { role } = useRole();
   const isAdmin = role === "admin";
   const own = ROLE_AREA[role];
   const canAudit = role === "admin" || role === "security";
@@ -68,12 +68,6 @@ export function Home2View() {
   return (
     <>
       <div className="mb-4 flex flex-wrap items-center gap-2 text-xs text-(--wn-muted)">
-        <span>미리 보기 역할</span>
-        {ROLES.map((r) => (
-          <button key={r.v} type="button" aria-pressed={role === r.v} onClick={() => { setRole(r.v); setAreaTab(ROLE_AREA[r.v] === "전체" ? "보안" : (ROLE_AREA[r.v] as Area)); setPicked(null); }} className={`rounded border px-3 py-1 ${role === r.v ? "border-(--wn-navy) bg-(--wn-navy) text-(--wn-cream)" : "border-(--wn-line) bg-white text-(--wn-ink)"}`}>
-            {r.l}
-          </button>
-        ))}
         <Link href="/watch" className="ml-auto underline underline-offset-2">기존 홈과 비교</Link>
       </div>
 

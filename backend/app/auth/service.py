@@ -1,4 +1,4 @@
-"""로그인·이메일 인증 규칙. 토큰 발급은 core.security, 사용자 조회는 users.repository에 맡깁니다.
+"""로그인·이메일 인증과 권한 변경 규칙. 토큰 발급은 core.security, 사용자 조회는 users.repository에 맡깁니다.
 
 메일은 응답을 늦추지 않도록 BackgroundTasks 에 넣어 응답 뒤에 보냅니다.
 """
@@ -62,6 +62,33 @@ _STATUS = {
 class AuthError(AppError):
     def __init__(self, code: str, message: str, *, retry_after: int | None = None):
         super().__init__(code, message, status_code=_STATUS.get(code, 400), retry_after=retry_after)
+
+
+def update_roles(
+    db: Session, actor: User, user_id: int, codes: list[str], *, expected_roles: list[str] | None = None,
+    editable_roles: frozenset[str] | None = None, commit: bool = True,
+) -> User:
+    """잠금 후 확인한 권한 차이와 감사 기록을 하나의 트랜잭션으로 저장한다."""
+    user, roles = user_service.prepare_role_update(
+        db, actor, user_id, codes, expected_roles=expected_roles, editable_roles=editable_roles,
+    )
+    before = set(user.role_codes)
+    after = {role.code for role in roles}
+    if before != after:
+        # 호출자가 트랜잭션을 관리해도 감사 기록 실패 시 권한만 남지 않도록 한다.
+        with db.begin_nested():
+            user.roles = roles
+            db.flush()
+            audit_service.record_event(
+                db, event_name="access.role_changed", category="audit", actor_user_id=actor.id,
+                resource_type="user", resource_id=str(user.id),
+                detail_meta={"added": sorted(after - before), "removed": sorted(before - after)},
+                commit=False,
+            )
+    if commit:
+        db.commit()
+        db.refresh(user)
+    return user
 
 
 def _now() -> datetime:

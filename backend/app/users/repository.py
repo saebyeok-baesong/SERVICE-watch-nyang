@@ -17,6 +17,18 @@ def get_by_id(db: Session, user_id: int) -> User | None:
     return db.get(User, user_id)
 
 
+def lock_role_accounts(db: Session, actor_id: int, target_id: int) -> dict[int, User]:
+    """두 관리자가 서로의 권한을 동시에 회수하더라도 같은 순서로 잠그고 최신 권한을 읽는다."""
+    stmt = (
+        select(User)
+        .where(User.id.in_([actor_id, target_id]))
+        .order_by(User.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return {user.id: user for user in db.scalars(stmt)}
+
+
 def get_by_login_id(db: Session, login_id: str) -> User | None:
     """로그인 아이디로 회원 1명 (로그인, 아이디 중복 확인)"""
     return db.scalar(select(User).where(User.login_id == login_id))

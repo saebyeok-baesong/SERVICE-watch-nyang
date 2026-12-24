@@ -15,9 +15,9 @@ export const usersApi = {
         },
       })
       .then((r) => r.data),
-  // 역할을 통째로 바꾼다. 역할 코드 목록을 보낸다 (예: ["WRITER", "OWNER"])
+  // 멤버 관리에서 표시하는 기본 역할만 변경한다. 나머지는 서버가 최신 상태로 유지한다.
   updateRoles: (id: number, roles: RoleName[]) =>
-    api.put<User>(`/users/${id}/roles`, { roles }).then((r) => r.data),
+    api.put<User>(`/users/${id}/roles`, { roles, common_only: true }).then((r) => r.data),
   remove: (id: number) => api.delete(`/users/${id}`),
   // 활성/비활성 전환. 서버가 로그인 잠금도 함께 풀고, 탈퇴 계정을 활성화하면 탈퇴가 취소된다
   updateActive: (id: number, is_active: boolean) =>
