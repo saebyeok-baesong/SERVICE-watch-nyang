@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, useContext, useEffect, useState } from "react";
 
-import { WatchLogin } from "@/app/login/view";
+import { loginHref } from "@/app/login/returnPath";
 import { LoadingState, useAuth, useLogout } from "@/meerkit";
 
 import { REPORT_DATE, STATUS_COLOR, STATUS_LABEL, docNo, type ReportStatus, type Role } from "../_data";
@@ -51,7 +51,6 @@ function reportHeader(pathname: string) {
 }
 
 function HeaderBar({ name }: { name: string }) {
-  const router = useRouter();
   const pathname = usePathname();
   const logout = useLogout();
   const { status: published } = useContext(StatusCtx);
@@ -86,7 +85,7 @@ function HeaderBar({ name }: { name: string }) {
         <button
           type="button"
           disabled={logout.isPending}
-          onClick={() => logout.mutate(undefined, { onSettled: () => router.push("/") })}
+          onClick={() => logout.mutate()}
           className="rounded border border-(--wn-line) bg-white px-3 py-1 text-xs hover:bg-(--wn-cream)"
         >
           로그아웃
@@ -97,12 +96,16 @@ function HeaderBar({ name }: { name: string }) {
 }
 
 export function Shell({ children }: { children: React.ReactNode }) {
+  const router = useRouter();
   const pathname = usePathname();
   const { user, isAuthenticated, isAdmin, isLoading } = useAuth();
   const [status, setStatus] = useState<PubStatus | null>(null);
   const logout = useLogout();
-  if (isLoading) return <LoadingState fullPage label="로그인과 권한을 확인하고 있습니다." />;
-  if (!isAuthenticated) return <WatchLogin />;
+  useEffect(() => {
+    if (!isLoading && !isAuthenticated) router.replace(loginHref(window.location));
+  }, [isLoading, isAuthenticated, router]);
+
+  if (isLoading || !isAuthenticated) return <LoadingState fullPage label="로그인과 권한을 확인하고 있습니다." />;
   if (!user) {
     return (
       <main className="wn-root flex min-h-screen flex-col items-center justify-center gap-4">

@@ -1,17 +1,19 @@
 "use client";
 
 import Image from "next/image";
+import { useSearchParams } from "next/navigation";
 
 import { AuthPanel, GuestOnly, useAuthDialog } from "@/meerkit";
 
+import { watchReturnPath } from "./returnPath";
 import "../watch/watch.css";
 
 export default function LoginView() {
-  return <GuestOnly redirectTo="/watch"><WatchLogin /></GuestOnly>;
+  const returnTo = useSearchParams().get("returnTo");
+  return <GuestOnly redirectTo={watchReturnPath(returnTo)}><WatchLogin /></GuestOnly>;
 }
 
-// Direct links keep their original path, query and hash while the account is verified.
-export function WatchLogin() {
+function WatchLogin() {
   const { openDialog } = useAuthDialog();
   return (
     <div className="wn-root flex min-h-screen items-center justify-center px-4 py-10">
