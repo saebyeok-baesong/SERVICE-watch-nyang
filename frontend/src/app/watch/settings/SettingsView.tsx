@@ -7,11 +7,12 @@ import { useAuth } from "@/meerkit";
 
 import { Card, Pill } from "../_components/Shell";
 import { kst } from "../_data";
+import { AuditHistory } from "./AuditHistory";
 import { People } from "./People";
 
-const TABS = { people: "사람·역할", channels: "받는 곳·채널", schedule: "일정·보관", links: "연동 상태" };
+const TABS = { people: "사람·역할", audit: "감사로그", channels: "받는 곳·채널", schedule: "일정·보관", links: "연동 상태" };
 // 탭 표시와 직접 주소 접근에 같은 목록을 사용한다.
-const visibleTabs = { people: TABS.people };
+const visibleTabs = { people: TABS.people, audit: TABS.audit };
 
 export function SettingsView() {
   const { user, isAdmin } = useAuth();
@@ -39,6 +40,7 @@ export function SettingsView() {
         ))}
       </div>
       {tab === "사람·역할" ? <People key={user.id} adminId={user.id} /> : null}
+      {tab === "감사로그" ? <AuditHistory key={user.id} adminId={user.id} /> : null}
       {tab === "받는 곳·채널" ? <Channels /> : null}
       {tab === "일정·보관" ? <Schedule /> : null}
       {tab === "연동 상태" ? <Links /> : null}

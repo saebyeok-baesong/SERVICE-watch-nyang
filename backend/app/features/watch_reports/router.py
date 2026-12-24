@@ -14,10 +14,11 @@ from app.core.principal import Principal, require_login
 from app.features.watch_demo import home
 from app.features.watch_demo.log_events import log_dataset
 from app.features.watch_demo.log_roles import authorized_log_area
-from app.features.watch_reports import approval, editing, versions
+from app.features.watch_reports import approval, audit_history, editing, versions
 from app.features.watch_reports.sanitization import safe_text
 
 router = APIRouter(prefix="/watch", dependencies=[Depends(require_login)])
+router.include_router(audit_history.router)
 
 Login = Annotated[Principal, Depends(require_login)]
 Database = Annotated[Session, Depends(get_db)]
