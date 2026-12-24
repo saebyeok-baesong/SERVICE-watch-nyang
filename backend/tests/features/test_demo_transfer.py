@@ -8,19 +8,25 @@ from sqlalchemy import text
 from test_incident_detail import _case, _event
 from test_report_management import _draft
 
+from app.audit.service import record_event
 from app.core.config import settings
 from app.features.watch_reports.report_evidence import enrich
 from app.features.watch_reports.snapshot import approval_citations, approval_digest
+from local_demo.reset_trial import reset_trial
 from local_demo.transfer_demo import (
     ACTOR_FIELDS,
+    TABLES,
     TransferError,
     capture,
     main,
     read_archive,
-    restore,
     verify_links,
     write_archive,
 )
+from local_demo.transfer_demo import (
+    restore as restore_to,
+)
+from local_demo.trial_target import IMPORTED, RESET, identity, target_engine
 
 AUTHOR = "wn_flow_demo_author"
 FIRST = "wn_flow_demo_first"
@@ -84,7 +90,14 @@ def archive(db, make_user):
         """), {"new": requests[1], "old": requests[0]})
         data = capture(db)
         staged.rollback()
+    # Simulate transfer from a second cluster in transactional tests.
+    data["source_cluster"] = str(int(data["source_cluster"]) + 1)
     return data
+
+
+def restore(db, data):
+    name, target_id = identity(db)
+    return restore_to(db, data, target=name, target_id=target_id)
 
 
 def test_transfer_excludes_and_preserves_destination_alert_receipts(db, archive):
@@ -170,7 +183,7 @@ def test_restore_refuses_broken_links_atomically(db, archive, table, mutation, e
 
 def test_reject_missing_actor_and_wrong_dataset(db, archive, monkeypatch):
     monkeypatch.setattr(settings, "watch_log_dataset", "production")
-    with pytest.raises(TransferError, match="separate demo"):
+    with pytest.raises(TransferError, match="WATCH_LOG_DATASET"):
         restore(db, archive)
     monkeypatch.setattr(settings, "watch_log_dataset", "demo")
     db.execute(text("UPDATE users SET is_active=false WHERE login_id=:login"), {"login": SECOND})
@@ -247,3 +260,156 @@ def test_incident_metric_is_scoped_by_service_dataset_and_kst_day(db, day, servi
         assert refs[0]["detail"]["id"] == metric
     else:
         assert refs[0]["detail"] is None
+
+
+def target_args(db):
+    name, target_id = identity(db)
+    return {"target": name, "target_id": target_id}
+
+
+def audit_count(db, event):
+    return db.scalar(text("SELECT count(*) FROM audit.sec_audit_log WHERE event_name=:name"), {"name": event})
+
+
+def test_reject_original_cluster_even_if_the_url_is_aliased(db, archive):
+    args = target_args(db)
+    archive["source_cluster"] = args["target_id"].split(":")[0]
+    with pytest.raises(TransferError, match="source PostgreSQL"):
+        restore_to(db, archive, **args)
+    del archive["source_cluster"]
+    with pytest.raises(TransferError, match="layout"):
+        restore_to(db, archive, **args)
+    assert audit_count(db, IMPORTED) == 0
+
+
+@pytest.mark.parametrize("mismatch", ["target", "target_id"])
+def test_wrong_target_blocks_both_tools(db, archive, mismatch):
+    args = target_args(db)
+    args[mismatch] += "0"
+    with pytest.raises(TransferError, match="approved target"):
+        restore_to(db, archive, **args)
+    with pytest.raises(TransferError, match="approved target"):
+        reset_trial(db, **args)
+
+
+def test_reject_development_endpoint_even_with_an_id(monkeypatch):
+    monkeypatch.setattr(settings, "database_url", "postgresql+psycopg://localhost:55432/watchnyang_service")
+    with pytest.raises(TransferError, match="development"):
+        target_engine("watchnyang_service", "100:900")
+
+
+def test_existing_data_must_not_be_adopted_as_a_trial(db, archive):
+    _case(db, "INF-20261217-022", dataset="demo")
+    with pytest.raises(TransferError, match="empty target"):
+        restore(db, archive)
+    with pytest.raises(TransferError, match="No verified trial"):
+        reset_trial(db, **target_args(db))
+    assert db.scalar(text("SELECT count(*) FROM wn_log.incident")) == 1
+
+
+def test_trial_preview_and_reset_preserve_accounts_audit_roles_and_ops(db, archive):
+    args = target_args(db)
+    db.execute(text("""
+        INSERT INTO public.wn_alert_receipt (event_id, event, incident_id, payload)
+        VALUES ('fixture', 'incident.created', 'test', '{}'::jsonb)
+    """))
+    record_event(db, event_name="test.before", category="audit", commit=False)
+    protected = ["public.users", "public.roles", "public.user_roles", "public.wn_alert_receipt", "public.alembic_version"]
+
+    def snapshot():
+        return [db.scalars(text(f"SELECT to_jsonb(t) FROM {table} t ORDER BY 1")).all() for table in protected]
+
+    before = snapshot()
+    inserted, _ = restore(db, archive)
+    assert not any(restore(db, archive)[0].values())
+    assert audit_count(db, IMPORTED) == 1
+    # Additional trial activity after the initial import must be removed too.
+    _case(db, "INF-20261218-023", dataset="demo")
+    counts, token = reset_trial(db, **args)
+    assert sum(counts.values()) == sum(inserted.values()) + 1
+    assert counts["public.wn_approval_step"] == 4
+    assert counts["public.wn_report_evidence"] == 3
+    assert audit_count(db, RESET) == 0
+    assert db.scalar(text("SELECT count(*) FROM wn_report")) == 1
+    for bad in ({"apply": True}, {"confirm": token}, {"apply": True, "confirm": "wrong"}):
+        with pytest.raises(TransferError, match="requires both|Confirmation"):
+            reset_trial(db, **args, **bad)
+    db.execute(text("UPDATE public.wn_report SET title='changed'"))
+    with pytest.raises(TransferError, match="Confirmation"):
+        reset_trial(db, **args, apply=True, confirm=token)
+    _, new_token = reset_trial(db, **args)
+    assert new_token != token
+    reset_trial(db, **args, apply=True, confirm=new_token)
+    assert all(not db.scalar(text(f"SELECT count(*) FROM {t}")) for t in TABLES)
+    assert snapshot() == before
+    assert [audit_count(db, name) for name in ("test.before", IMPORTED, RESET)] == [1, 1, 1]
+    with pytest.raises(TransferError, match="already closed"):
+        reset_trial(db, **args, apply=True, confirm=new_token)
+    with pytest.raises(TransferError, match="already closed"):
+        restore(db, archive)
+
+
+def test_reset_blocks_mixed_and_in_progress_data(db, archive, monkeypatch):
+    restore(db, archive)
+    args = target_args(db)
+    _, token = reset_trial(db, **args)
+    for dataset in ("production", None):
+        monkeypatch.setattr(settings, "watch_log_dataset", dataset)
+        with pytest.raises(TransferError, match="WATCH_LOG_DATASET"):
+            reset_trial(db, **args, apply=True, confirm=token)
+    monkeypatch.setattr(settings, "watch_log_dataset", "demo")
+    for sql in (
+        """INSERT INTO wn_log.inf_telemetry(type,time,data) VALUES ('log',now(),'{"environment":"production"}')""",
+        """INSERT INTO wn_log.daily_lookup_run(report_date,status,started_at) VALUES ('2026-12-23','running',now())""",
+        """INSERT INTO wn_reporting.ai_report_input
+           (report_no,kind,report_date,provider,model,system_prompt,request_text,sources)
+           VALUES ('fixture','daily','2026-12-23','openai','model','prompt','{"dataset":"production"}','[]')""",
+    ):
+        with pytest.raises(TransferError, match="non-demo"), db.begin_nested():
+            db.execute(text(sql))
+            reset_trial(db, **args, apply=True, confirm=token)
+    assert db.scalar(text("SELECT count(*) FROM wn_approval_step")) == 4
+
+
+def test_reset_rolls_back_when_audit_fails(db, archive, monkeypatch):
+    restore(db, archive)
+    args = target_args(db)
+    counts, token = reset_trial(db, **args)
+
+    def audit_failure(*args, **kwargs):
+        raise RuntimeError("audit unavailable")
+
+    monkeypatch.setattr("local_demo.reset_trial.record_trial", audit_failure)
+    with pytest.raises(RuntimeError, match="audit unavailable"), db.begin_nested():
+        reset_trial(db, **args, apply=True, confirm=token)
+    assert reset_trial(db, **args) == (counts, token)
+    assert audit_count(db, RESET) == 0
+
+
+def test_only_original_untagged_ai_input_is_accepted(db, archive):
+    seed = text("""
+        INSERT INTO wn_reporting.ai_report_input
+        (report_no,kind,report_date,provider,model,system_prompt,request_text,sources)
+        VALUES (:number,'daily','2026-12-23','openai','model','prompt','{"kind":"daily"}','[]')
+    """)
+    with db.begin_nested() as stage:
+        db.execute(seed, {"number": "legacy"})
+        archive["tables"]["wn_reporting.ai_report_input"] = capture(db)["tables"]["wn_reporting.ai_report_input"]
+        stage.rollback()
+    restore(db, archive)
+    args = target_args(db)
+    counts, _ = reset_trial(db, **args)
+    assert counts["wn_reporting.ai_report_input"] == 1
+    db.execute(seed, {"number": "unclassified"})
+    with pytest.raises(TransferError, match="Unclassified"):
+        reset_trial(db, **args)
+
+
+def test_refuse_cascading_foreign_key_outside_reset_scope(db, archive):
+    restore(db, archive)
+    args = target_args(db)
+    _, token = reset_trial(db, **args)
+    db.execute(text("CREATE TABLE public.extra_reference (id uuid REFERENCES public.wn_report(id) ON DELETE CASCADE)"))
+    with pytest.raises(TransferError, match="external cascading"):
+        reset_trial(db, **args, apply=True, confirm=token)
+    assert db.scalar(text("SELECT count(*) FROM wn_report")) == 1
