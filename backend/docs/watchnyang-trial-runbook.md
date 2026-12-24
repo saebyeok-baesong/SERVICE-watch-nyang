@@ -1,6 +1,6 @@
 # 와치냥 시범운영 배포·이관 절차서
 
-문서 1.1 · 2026-12-24 · 서비스팀 및 인프라팀 · PostgreSQL 17
+문서 1.2 · 2026-12-24 · 서비스팀 및 인프라팀 · PostgreSQL 17
 
 ## 01. 배포 범위와 담당자
 
@@ -88,9 +88,12 @@ docker build -t "$WEB_IMAGE" --build-arg NEXT_PUBLIC_SITE_URL="$SITE" \
 | 비밀값 | `JWT_SECRET_KEY`, `AUDIT_HMAC_KEY`는 각각 32자 이상 독립된 키 |
 | 개인정보 | `PII_ENCRYPTION_KEYS`, `PII_HMAC_KEY`를 비밀 저장소에서 주입 |
 | 메일 및 문서 | `MAIL_BACKEND=smtp`와 메일 설정 확인. `API_DOCS_ENABLED=false` 권장 |
-| AI 분석 시 | `LLM_PROVIDER=openai`, `OPENAI_API_KEY`, 승인된 `LLM_MODEL` 확인 |
+| AI 분석 시 | 웹 서버와 일일 보고서 워커의 `LLM_PROVIDER=openai`, `LLM_BASE_URL`, `OPENAI_API_KEY`, 승인된 `LLM_MODEL` 확인 |
 
-서버와 작업 프로세스는 같은 DB 및 데이터 설정을 사용한다. 기존 보고서 조회에는 새 AI 호출이 필요 없다. 분석 코드는 OpenAI 기본 주소만 허용한다. 프록시가 필수인 환경에서는 정책을 확인하기 전까지 분석을 시작하지 않는다.
+웹 서버와 일일 보고서 워커는 같은 DB와 데이터 설정을 사용한다. 기존 보고서 조회에는 새 AI 호출이 필요 없다.
+
+- AWS에서는 두 프로세스의 `LLM_BASE_URL`에 승인된 LiteLLM 주소를 설정하고 `OPENAI_API_KEY`에 LiteLLM이 발급한 가상 키를 주입한다. 실제 OpenAI 키는 LiteLLM에서만 관리한다. 일일·긴급 보고서 분석을 시작하기 전에 두 프로세스의 주소와 키 설정을 확인한다.
+- 로컬에서 OpenAI를 직접 호출하려면 `LLM_BASE_URL`을 비우고 `OPENAI_BASE_URL`을 설정하지 않는다. 서버 키가 없으면 새 초안을 생성할 수 없다.
 
 ### 접속 대상 확인과 백업
 
@@ -233,3 +236,5 @@ python -m app.features.watch_reports.daily_scheduler --once
 2026-12-24 · 1.0 · 신규 작성 · 같은 DB에서 시범운영을 종료하고 정식운영으로 전환하는 절차를 정리했다.
 
 2026-12-24 · 1.1 · 변경 · 개발 원본과 승인할 대상 DB를 구분하고, 수동 스키마 적용 안내를 GitOps 마이그레이션 결과 확인으로 바꿨다.
+
+2026-12-24 · 1.2 · 변경 · 일일·긴급 보고서 분석의 LiteLLM 주소와 가상 키 설정, 로컬 직접 호출 조건을 추가했다.

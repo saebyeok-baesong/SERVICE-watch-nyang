@@ -1,7 +1,6 @@
 """Generate one grounded draft per incident or KST day, replaying the first input on failure."""
 
 import json
-import os
 import re
 from datetime import date, datetime
 from uuid import uuid4
@@ -34,7 +33,7 @@ from app.features.watch_reports.urgent_ai import (
 )
 from app.llm.client import get_chat_model
 from app.llm.config import llm_settings
-from app.llm.errors import LLMError, not_configured
+from app.llm.errors import LLMError
 from app.llm.structured import invoke_structured
 
 
@@ -61,16 +60,10 @@ def capture(db, number, incident):
 
 
 def call_model(snapshot):
-    # This entry point is opt-in and uses the application's configured OpenAI key.
-    urls = (llm_settings.llm_base_url.strip(), os.environ.get("OPENAI_BASE_URL", "").strip())
-    if llm_settings.llm_provider != "openai" or any(
-        url.rstrip("/") not in {"", "https://api.openai.com/v1"} for url in urls
-    ):
-        raise LLMError("AI_PROVIDER_UNAVAILABLE", "보고서 분석은 OpenAI 기본 주소만 사용합니다.")
-    key = llm_settings.openai_api_key.strip()
-    if not key:
-        raise not_configured()
-    model = get_chat_model(api_key=key, model_name=snapshot["model"], use_default_temperature=True)
+    if llm_settings.llm_provider != "openai":
+        raise LLMError("AI_PROVIDER_UNAVAILABLE", "보고서 분석은 OpenAI 호환 API만 사용합니다.")
+    # Passing api_key would select the personal-key path and bypass LLM_BASE_URL.
+    model = get_chat_model(model_name=snapshot["model"], use_default_temperature=True)
     prompt = ChatPromptTemplate.from_messages([("system", "{instructions}"), ("human", "{sample}")])
     if snapshot["kind"] == "daily":
         return invoke_structured(
