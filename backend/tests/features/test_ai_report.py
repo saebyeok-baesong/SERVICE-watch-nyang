@@ -10,10 +10,12 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import select, text
 from test_incident_detail import END, URL, _case, _event
+from test_urgent_citations import inputs as urgent_inputs
 
 from app.audit.models import AuditLog
 from app.features.watch_reports import ai_report, incidents
 from app.llm.config import llm_settings
+from app.llm.errors import LLMError
 
 
 @pytest.fixture
@@ -37,6 +39,45 @@ def _answer(ref="L02"):
         "response": {"text": "조치 후 복구", "ref_ids": ["L03"], "recovery_ref": "L04"},
         "review": {"text": "영향 확인", "ref_ids": ["L02"]},
     }
+
+
+@pytest.mark.parametrize("base_url", ["http://litellm.watchnyang.svc:4000", ""])
+@pytest.mark.parametrize("kind", ["incident", "daily"])
+def test_report_uses_server_endpoint(monkeypatch, base_url, kind):
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.setattr(llm_settings, "llm_provider", "openai")
+    monkeypatch.setattr(llm_settings, "llm_base_url", base_url)
+    monkeypatch.setattr(llm_settings, "openai_api_key", token_urlsafe())
+    snapshot = urgent_inputs() if kind == "incident" else {
+        "kind": "daily", "system_prompt": "일일 종합", "request_text": "가상 기록",
+    }
+    snapshot["model"] = "gpt-4o-mini"
+    output = _answer() if kind == "incident" else {
+        "summary": [{"text": "요약", "ref_ids": ["L01"]}], "findings": [], "actions": [], "review": [],
+    }
+
+    # Inspect the SDK client created by get_chat_model before any inference or network I/O.
+    def inspect_model(prompt, schema, variables, *, model, **kwargs):
+        assert str(model.root_client.base_url).rstrip("/") == (base_url or "https://api.openai.com/v1")
+        assert model.model_name == snapshot["model"]
+        return schema.model_validate(output)
+
+    monkeypatch.setattr(ai_report, "invoke_structured", inspect_model)
+    ai_report.call_model(snapshot)
+
+
+def test_report_missing_server_key_and_unsupported_provider(monkeypatch):
+    monkeypatch.setattr(llm_settings, "llm_base_url", "http://litellm.watchnyang.svc:4000")
+    monkeypatch.setattr(llm_settings, "llm_provider", "openai")
+    monkeypatch.setattr(llm_settings, "openai_api_key", "")
+    with pytest.raises(LLMError) as exc:
+        ai_report.call_model({"model": "gpt-4o-mini"})
+    assert (exc.value.code, exc.value.status_code) == ("LLM_NOT_CONFIGURED", 503)
+
+    monkeypatch.setattr(llm_settings, "llm_provider", "fake")
+    with pytest.raises(LLMError) as exc:
+        ai_report.call_model({"model": "gpt-4o-mini"})
+    assert exc.value.code == "AI_PROVIDER_UNAVAILABLE"
 
 
 def _account(db, make_user, login, name="reportwriter", roles=("WATCH_REPORT_AUTHOR", "WATCH_INFRA", "WATCH_SECURITY")):
