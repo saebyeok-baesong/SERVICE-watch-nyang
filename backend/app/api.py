@@ -9,6 +9,7 @@ from app.core.config import settings
 from app.features.watch.ops_router import router as ops_notify_router
 from app.features.watch.router import router as watch_router
 from app.features.watch_demo import people
+from app.features.watch_reports.router import router as reporting_router
 
 
 def create_api_router() -> APIRouter:
@@ -21,6 +22,7 @@ def create_api_router() -> APIRouter:
     router.include_router(watch_router)
     # 통합 API(OPS) 장애 알림 수신. 사용자 로그인 대신 HMAC 서명으로 확인합니다
     router.include_router(ops_notify_router)
+    router.include_router(reporting_router)
     router.include_router(people.router, prefix="/watch")
     if settings.app_env == "local":
         router.include_router(people.router, prefix="/watch-demo")
