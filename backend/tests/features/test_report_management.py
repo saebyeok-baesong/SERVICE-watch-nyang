@@ -53,6 +53,7 @@ def test_menu_and_dashboard_match_readable_daily_and_incident_versions(db, produ
     order = [DAILY, "RPT-D-20261216", "RPT-I-INC-20261217-003", "RPT-I-SEC-20261217-002", "RPT-I-INF-20261216-999"]
     for number in reversed(order):
         _draft(db, number)
+    db.execute(text("UPDATE wn_report_revision SET source_type='system' WHERE report_stage='final'"))
     for path in (MENU, MENU + "/" + DAILY, MENU + "/" + DAILY + "/versions"):
         assert production.get(path).status_code == 401
     assert production.post(MENU + "/" + DAILY + "/approval", json=CONFIRM).status_code == 401
@@ -60,8 +61,10 @@ def test_menu_and_dashboard_match_readable_daily_and_incident_versions(db, produ
     assert "no-store" in listing.headers["cache-control"]
     rows = listing.json()["reports"]
     assert [r["report_no"] for r in rows] == order
+    assert all(r["author_name"] == "시스템" for r in rows)
     assert all("revision_id" not in r and "body_markdown" not in r for r in rows)
     dashboard = production.get("/api/watch/dashboard/reports", headers=headers).json()["reports"]
+    assert all("author_name" not in r for r in dashboard)
     assert {r["report_no"] for r in dashboard} == set(order)
     for row in rows:
         result = production.get(MENU + "/" + row["report_no"], headers=headers)
@@ -123,6 +126,7 @@ def test_ai_report_to_editor_with_scoped_evidence(db, production, make_user, log
     model.responses.append(_answer())
     res = production.post(URL + number + "/final-report", headers=headers)
     path = MENU + "/" + res.json()["report_no"]
+    assert production.get(MENU, headers=headers).json()["reports"][0]["author_name"] == "시스템"
     original = production.get(path, headers=headers).json()
     assert original["report"]["incident_info"]["incident_id"] == number
     assert all(e["source_status"] == "available" for e in original["evidence"])
@@ -130,6 +134,7 @@ def test_ai_report_to_editor_with_scoped_evidence(db, production, make_user, log
     body = original["report"]["body_markdown"]
     first = body + " 담당자 확인 [근거-1]"
     assert production.post(path + "/approval", headers=headers, json={**CONFIRM, "body": first}).status_code == 200
+    assert production.get(MENU, headers=headers).json()["reports"][0]["author_name"] == "테스트"
     added = _event(db, case, "audit", "evidence", at=END + timedelta(minutes=5))
     other = _event(db, _case(db, prefix + "-20261217-022"), "audit", "evidence")
     options = production.get(path + "/evidence-options?revision_no=1", headers=headers)
@@ -157,6 +162,7 @@ def test_submitted_version_protection_and_participant_access(db, production, mak
     _draft(db)
     owner = _account(db, make_user, login)
     reviewer = _account(db, make_user, login, "reviewuser", ("WATCH_REPORT_FIRST",))
+    db.execute(text("UPDATE users SET name='일일 작성 담당' WHERE login_id='reportwriter'"))
     make_user("administrator", admin=True)
     path = MENU + "/" + DAILY
     assert production.post(path + "/approval", headers=owner, json=CONFIRM).status_code == 200
@@ -177,6 +183,8 @@ def test_submitted_version_protection_and_participant_access(db, production, mak
     assert production.post(path + "/approval", headers=reviewer, json=_delete(1)).status_code == 403
     history = production.get(path + "/versions", headers=reviewer).json()["versions"]
     assert len(history) == 1 and history[0]["revision_no"] == 1 and not history[0]["can_delete"]
+    [listed] = production.get(MENU, headers=reviewer).json()["reports"]
+    assert listed["author_name"] == "일일 작성 담당"
     if status == "approved":
         admin = login("administrator")
         assert production.get(path, headers=admin).status_code == 403

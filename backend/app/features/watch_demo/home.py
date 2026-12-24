@@ -505,7 +505,22 @@ def can_open_report(db: Session, principal: Principal, report_no: str) -> bool:
     return bool(_accessible_reports(db, principal, report_no=report_no))
 
 
-def visible_reports(db: Session, principal: Principal):
+def _add_report_authors(db: Session, rows: list[dict]) -> None:
+    """Resolve only the revisions selected for this viewer, including finalized approvals."""
+    if not rows:
+        return
+    authors = dict(db.execute(text("""
+        SELECT v.id, CASE WHEN v.source_type IN ('ai', 'system') THEN '시스템'
+                          ELSE NULLIF(btrim(u.name), '') END AS author_name
+        FROM wn_report_revision v
+        LEFT JOIN users u ON u.id = v.created_by AND u.deleted_at IS NULL
+        WHERE v.id = ANY(CAST(:ids AS uuid[])) AND v.deleted_yn = 'N'
+    """), {"ids": [row["revision_id"] for row in rows]}).all())
+    for row in rows:
+        row["author_name"] = authors.get(row["revision_id"])
+
+
+def visible_reports(db: Session, principal: Principal, *, include_author: bool = False):
     """The dashboard, list and detail resolve the same completed approval."""
     approved = {r["report_no"]: r for r in approved_documents(db, user_id=principal.user_id)}
     rows = [dict(row) for row in _accessible_reports(db, principal) if row["report_no"] not in approved]
@@ -517,6 +532,8 @@ def visible_reports(db: Session, principal: Principal):
             row.pop("approved_at")
             row.pop("approval_request_id")
             rows.append({**row, "my_task": None, "pending_step": None})
+    if include_author:
+        _add_report_authors(db, rows)
     for row in rows:
         row.pop("revision_id")
     return rows
@@ -531,7 +548,7 @@ def _report_menu_sort_key(row: dict) -> tuple[bool, str, int]:
 
 
 def read_report_menu(db: Session, principal: Principal):
-    rows = visible_reports(db, principal)
+    rows = visible_reports(db, principal, include_author=True)
     rows.sort(key=_report_menu_sort_key, reverse=True)
     return {"reports": rows}
 
