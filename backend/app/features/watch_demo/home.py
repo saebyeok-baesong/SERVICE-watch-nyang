@@ -231,14 +231,19 @@ HOME_METRIC_SOURCE = """
 """
 
 
-# Use the same query for scheduled lookups and the dashboard.
-HOME_COLLECTIONS = text("""
+# A missing count is not an empty result. Older imports can lack record_count.
+_COLLECTION_COMPLETE = """
+    c.status = 'complete' AND (m.value = c.record_count OR (c.record_count IS NULL AND m.value > 0))
+"""
+
+# Use the same completion rule for the worker, dashboard rows and latest basis date.
+HOME_COLLECTIONS = text(f"""
     WITH bounds AS (
         SELECT CAST(:day AS date)::timestamp AT TIME ZONE 'Asia/Seoul' AS starts_at,
                (CAST(:day AS date) + 1)::timestamp AT TIME ZONE 'Asia/Seoul' AS ends_at
     )
     SELECT target.category AS target,
-           CASE WHEN c.status = 'complete' AND m.value > 0 THEN 'complete' ELSE 'check' END AS status,
+           CASE WHEN {_COLLECTION_COMPLETE} THEN 'complete' ELSE 'check' END AS status,
            m.value::bigint AS count, c.last_received_at
     FROM (VALUES ('infrastructure'), ('security')) AS target(category)
     LEFT JOIN wn_log.daily_collection c
@@ -254,7 +259,7 @@ HOME_COLLECTIONS = text("""
 """).bindparams(dataset="demo")
 
 
-HOME_COLLECTION_TIMING = text("""
+HOME_COLLECTION_TIMING = text(f"""
     -- copy_wn_log supplies a parent for legacy aggregate-only days. Its zero-duration
     -- 'check' row is derived from the synthetic collection timestamps, not a lookup.
     WITH lookup_runs AS (
@@ -282,9 +287,9 @@ HOME_COLLECTION_TIMING = text("""
         LEFT JOIN lookup_runs r ON r.report_date = c.report_date
         WHERE c.report_date <= :eligible_day
           AND ((c.provider = 'synthetic') = (:dataset = 'demo')) AND c.service = 'maemusae-api'
-          AND c.category IN ('infrastructure', 'security') AND c.status = 'complete'
+          AND c.category IN ('infrastructure', 'security') AND {_COLLECTION_COMPLETE}
           AND c.collected_at <= :observed_at
-          AND m.metric_name = 'event_count' AND m.status = 'available' AND m.value > 0
+          AND m.metric_name = 'event_count' AND m.status = 'available'
           AND (r.report_date IS NULL OR r.status = 'complete')
         GROUP BY c.report_date
         HAVING count(*) = 2

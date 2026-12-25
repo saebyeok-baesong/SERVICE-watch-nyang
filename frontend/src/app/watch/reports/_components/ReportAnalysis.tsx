@@ -132,6 +132,11 @@ function AnalysisHistory({ data, evidence }: { data: AnalysisState; evidence: Ci
                 </tr>
               </thead>
               <tbody className="divide-y divide-(--wn-line)">
+                {data.original.logs.length === 0 ? (
+                  <tr><td colSpan={2} className="py-3 text-(--wn-muted)">
+                    입력된 개별 로그가 없습니다. {evidence.length > 0 ? "보고서에 사용한 근거는 ‘000판 인용 근거’에서 확인하세요." : null}
+                  </td></tr>
+                ) : null}
                 {data.original.logs.map(log => (
                   <tr key={log.id}>
                     <td className="py-2 pr-2 align-top tabular-nums">

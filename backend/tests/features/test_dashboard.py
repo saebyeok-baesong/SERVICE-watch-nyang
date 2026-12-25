@@ -205,6 +205,15 @@ def test_collection_overview_advances_only_after_the_kst_lookup_completes(db):
     }
     assert overview("2026-12-20T00:05:00+09:00")["basis_date"] == "2026-12-18"
 
+    # A legacy import without a record count cannot establish a zero just from a metric.
+    db.execute(text("""
+        UPDATE wn_log.daily_metric m SET value=0 FROM wn_log.daily_collection c
+        WHERE m.collection_id=c.id AND c.report_date='2026-12-18' AND c.category='security'
+    """))
+    unconfirmed = overview(after)
+    assert (unconfirmed["basis_date"], unconfirmed["status"]) == ("2026-12-17", "check")
+    assert next(r["status"] for r in unconfirmed["collections"] if r["target"] == "security") == "check"
+
 
 def test_incident_area_and_day_boundaries(db, production, make_user, login):
     make_user("caseadmin", admin=True)
