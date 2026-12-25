@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { isAxiosError } from "axios";
 
 import { readReport, useWatchReadAccess } from "./_components/readAccess";
+import type { DashboardMetrics, MetricValue } from "./operatingMetrics";
 
 export type HomeCollection = {
   target: "infrastructure" | "security" | "security_incident";
@@ -48,7 +49,6 @@ export type HomeIncident = {
 
 export type HomeIncidents = { open_incidents: HomeIncident[]; completed_incidents: HomeIncident[] };
 
-export type MetricValue = string | number | null;
 type HomeMetric = {
   metric_name: string;
   value: MetricValue;
@@ -59,25 +59,27 @@ type HomeMetric = {
 
 export type HomeMetricComparison = { metrics: HomeMetric[]; previous_metrics: HomeMetric[] };
 
-export const OPERATING_METRICS = [
-  { key: "request_count", name: "전체 요청 수", unit: "건" },
-  { key: "http_5xx_rate", name: "서버 오류율 (5xx)", unit: "%" },
-  { key: "login_failure_count", name: "로그인 실패", unit: "건", security: true },
-] as const;
-
-export function metricText(value: MetricValue | undefined, unit: "건" | "%") {
-  if (value == null) return null;
-  const number = Number(value);
-  if (!Number.isFinite(number)) return null;
-  const precision = unit === "%" ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : undefined;
-  return number.toLocaleString("ko-KR", precision) + unit;
+export function useHomeOpsMetrics(day: string | null) {
+  const access = useWatchReadAccess();
+  return useQuery({
+    queryKey: ["watch", "home3", "ops-metrics", access.scope, day],
+    queryFn: async ({ signal }) => {
+      const data = await readReport<DashboardMetrics>("/dashboard/ops-metrics", { params: { day }, signal });
+      if (data.report_date !== day) throw new Error("운영 지표 조회 날짜가 다릅니다.");
+      return data;
+    },
+    enabled: day !== null && access.canRead,
+    staleTime: 5 * 60_000,
+    // Once the daily worker has saved its snapshot, the total is fixed for this date.
+    refetchInterval: query => query.state.data?.source === "ops_api" && !query.state.error ? 5 * 60_000 : false,
+    retry: false,
+  });
 }
 
-export function useOperatingMetricComparison(day: string | null, context: "home" | "report" = "home") {
+export function useReportMetricComparison(day: string | null) {
   const access = useWatchReadAccess();
-  const forReport = context === "report";
   return useQuery({
-    queryKey: forReport ? ["watch", "report-metrics", access.scope, day] : ["watch", "home3", "metrics", access.scope, day],
+    queryKey: ["watch", "report-metrics", access.scope, day],
     queryFn: async ({ signal }) => {
       const options = { signal, params: { metrics_date: day } };
       const result = await readReport<HomeMetricComparison>("/dashboard", options);

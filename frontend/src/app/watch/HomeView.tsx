@@ -10,8 +10,10 @@ import { useAuthDialog } from "@/meerkit";
 import { IncidentColumns } from "./_components/IncidentColumns";
 import { readReport, useWatchReadAccess } from "./_components/readAccess";
 import { ROLES, docNo, type Role } from "./_data";
-import { isHomeDatabaseUnavailable, metricText, OPERATING_METRICS, useHomeCollectionOverview, useOperatingMetricComparison, type HomeIncidents } from "./homeData";
+import { isHomeDatabaseUnavailable, useHomeCollectionOverview, useHomeOpsMetrics, type HomeIncidents } from "./homeData";
 import { groupHomeReports, HomeReportProgress, homeReportHref, homeReportStatus, homeReportTitle, type HomeReport } from "./HomeReports";
+import { dashboardValue, metricText, OPERATING_METRICS, previousDay } from "./operatingMetrics";
+import { opsError } from "./operations/useOps";
 
 const COLLECTION_TARGETS = [
   { key: "infrastructure", name: "인프라 로그" },
@@ -56,7 +58,11 @@ export function HomeView() {
     retry: false,
     refetchInterval: 30_000,
   });
-  const metrics = useOperatingMetricComparison(basisDay);
+  // The server supplies yesterday in KST even when the latest report is several days old.
+  const metricsDay = collection.data?.target_date ?? null;
+  const comparisonDay = metricsDay ? previousDay(metricsDay) : null;
+  const metrics = useHomeOpsMetrics(metricsDay);
+  const comparison = useHomeOpsMetrics(comparisonDay);
   let role: Role | null = null;
   if (access.isAdmin) role = "admin";
   else if (access.user?.roles.some(({ name }) => name === "WATCH_SECURITY")) role = "security";
@@ -89,6 +95,7 @@ export function HomeView() {
   const disconnectedQueries = [
     ...(collectionDisconnected ? [collection] : []),
     ...(metricsDisconnected ? [metrics] : []),
+    ...(isHomeDatabaseUnavailable(comparison.error) ? [comparison] : []),
     ...(incidentsDisconnected ? [incidents] : []),
     ...(reportsDisconnected ? [reports] : []),
   ];
@@ -272,33 +279,46 @@ export function HomeView() {
 
       <div className="grid divide-y divide-(--wn-line) wn-card-surface border border-(--wn-line) bg-white lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)] lg:divide-x lg:divide-y-0">
         <section aria-labelledby="home-metrics-title" className={summaryItem}>
-          <h2 id="home-metrics-title" className="mb-2 text-base font-semibold">운영 지표</h2>
+          <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+            <h2 id="home-metrics-title" className="text-base font-semibold">운영 지표</h2>
+            {metricsDay && <span className="text-xs text-(--wn-muted)">
+              {metricsDay} (KST) · 통합 API{metricsData?.source === "ops_daily" ? " 저장본" : ""}
+            </span>}
+          </div>
           {metricsData ? (
-            <dl className="flex flex-wrap gap-x-4 gap-y-2">
-              {OPERATING_METRICS.filter(metric => !("security" in metric) || role === "admin" || role === "security").map(metric => {
-                const currentMetric = metricsData.metrics.find(row => row.metric_name === metric.key && row.status === "available");
-                const previousMetric = metricsData.previous_metrics.find(row => row.metric_name === metric.key && row.status === "available");
-                const value = metricText(currentMetric?.value, metric.unit);
-                const previous = metricText(previousMetric?.value, metric.unit);
-                const errors = metric.key === "http_5xx_rate" ? metricText(currentMetric?.numerator, "건") : null;
-                const requests = metric.key === "http_5xx_rate" ? metricText(currentMetric?.denominator, "건") : null;
-                return (
+            <>
+              <dl className="flex flex-wrap gap-x-4 gap-y-2">
+                {OPERATING_METRICS.filter(metric => !("security" in metric) || role === "admin" || role === "security").map(metric => (
                   <div key={metric.key} className="min-w-27 flex-1">
                     <dt className="text-xs text-(--wn-muted)">{metric.name}</dt>
                     <dd className="mt-0.5 flex flex-wrap items-baseline gap-x-2 text-lg font-bold tabular-nums">
-                      {value ?? "—"} <span className="text-xs font-normal text-(--wn-muted)">(전날 {previous ?? "집계 없음"})</span>
+                      {dashboardValue(metricsData, metric)}
+                      {comparison.isSuccess && <span className="text-xs font-normal text-(--wn-muted)">
+                        ({comparison.data.report_date.slice(5).replace("-", "/")} {dashboardValue(comparison.data, metric)})
+                      </span>}
                     </dd>
-                    {errors && requests ? <dd className="text-xs text-(--wn-muted)">{errors} / {requests}</dd> : null}
+                    {metric.key === "http_5xx_rate" && metricsData.http_5xx_count != null && !!metricsData.request_count && (
+                      <dd className="text-xs text-(--wn-muted)">
+                        {metricText(metricsData.http_5xx_count, "건")} / {metricText(metricsData.request_count, "건")}
+                      </dd>
+                    )}
                   </div>
-                );
-              })}
-            </dl>
+                ))}
+              </dl>
+              {comparison.isPending && <p role="status" className="mt-2 text-xs text-(--wn-muted)">비교 지표 조회 중</p>}
+              {comparison.isError && <p role="alert" className="mt-2 text-xs text-(--wn-muted)">
+                {comparisonDay} 비교 지표를 불러오지 못했습니다.{" "}
+                <button type="button" className={textLink} onClick={() => void comparison.refetch()}>다시 조회</button>
+              </p>}
+            </>
           ) : metrics.isError ? (
             <div className="flex flex-wrap items-center gap-2 text-sm text-(--wn-muted)">
-              <p role="alert">운영 지표를 불러오지 못했습니다.</p>
+              <p role="alert">{metricsDisconnected ? "운영 지표를 불러오지 못했습니다." : opsError(metrics.error)}</p>
               {!metricsDisconnected ? <button type="button" className={outlineButton} onClick={() => { void metrics.refetch(); }}>다시 불러오기</button> : null}
             </div>
-          ) : <p role="status" className="text-sm text-(--wn-muted)">{basisDay ? "운영 지표 조회 중" : basisMessage}</p>}
+          ) : collection.isError ? (
+            <p role="alert" className="text-sm text-(--wn-muted)">운영 지표 기준일을 확인하지 못했습니다.</p>
+          ) : <p role="status" className="text-sm text-(--wn-muted)">{metricsDay ? "운영 지표 조회 중" : "운영 지표 기준일 확인 중"}</p>}
         </section>
         <section aria-labelledby="home-tasks-title" className={summaryItem}>
           <div className="mb-2 flex items-baseline justify-between gap-2">

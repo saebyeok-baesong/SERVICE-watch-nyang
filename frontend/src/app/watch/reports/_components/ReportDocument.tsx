@@ -3,7 +3,8 @@ import { ChevronDown } from "lucide-react";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { docNo } from "../../_data";
-import { metricText, OPERATING_METRICS, useOperatingMetricComparison } from "../../homeData";
+import { useReportMetricComparison } from "../../homeData";
+import { metricText, OPERATING_METRICS, previousDay } from "../../operatingMetrics";
 import { homeReportStatus } from "../../HomeReports";
 import { reportDisplayTitle } from "../../reportTitle";
 import type { ReportEvidence } from "./ReportAnalysis";
@@ -138,10 +139,8 @@ function dailyBodySections(sections: ReturnType<typeof bodySections>) {
 }
 
 function DailyReportMetrics({ reportDate, citationLabels }: { reportDate: string; citationLabels: string[] }) {
-  const metrics = useOperatingMetricComparison(reportDate, "report");
-  const previous = new Date(`${reportDate}T00:00:00Z`);
-  previous.setUTCDate(previous.getUTCDate() - 1);
-  const previousDate = previous.toISOString().slice(0, 10);
+  const metrics = useReportMetricComparison(reportDate);
+  const previousDate = previousDay(reportDate);
 
   return (
     <section aria-labelledby="report-metrics-title" className="pt-5 sm:pt-6">

@@ -24,6 +24,15 @@ def stored_metrics(db, day):
     return Metrics.model_validate(data) if data is not None else None
 
 
+def daily_metrics(day, client, *, saved: Metrics | None = None) -> Metrics:
+    """Validate the exact same KST window for the worker and the read-only dashboard."""
+    start, end, _ = daily_window(day)
+    metrics = saved if saved is not None else client.metrics(start, end, 3600)
+    if metrics.expired or (metrics.start, metrics.end, metrics.step_sec) != (start, end, 3600):
+        raise invalid_response()
+    return metrics
+
+
 def collect(db, now, client):
     now = now.astimezone(KST)
     if now.time() < DUE:
@@ -33,10 +42,7 @@ def collect(db, now, client):
         return "running"
     if stored_metrics(db, day) is not None:
         return "existing"
-    start, end, _ = daily_window(day)
-    metrics = client.metrics(start, end, 3600)
-    if metrics.expired or (metrics.start, metrics.end, metrics.step_sec) != (start, end, 3600):
-        raise invalid_response()
+    metrics = daily_metrics(day, client)
     db.execute(text("""
         INSERT INTO wn_log.daily_http_summary (report_date, summary)
         VALUES (:day, CAST(:data AS jsonb)) ON CONFLICT (report_date) DO NOTHING

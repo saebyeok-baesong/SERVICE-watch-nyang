@@ -44,7 +44,7 @@ class OpsClient:
         self.guard = Lock()
         self.locks = [Lock() for _ in range(16)]
 
-    def _read[T: BaseModel](self, path: str, model: type[T], **params) -> T:
+    def _read[T: BaseModel](self, path: str, model: type[T], *, read_timeout: float = 6, **params) -> T:
         token = self.token.get_secret_value().strip()
         if self.base not in BASES or not token or not token.isascii() or any(c.isspace() for c in token):
             raise AppError("OPS_CONFIG", "통합 API 주소와 조회 토큰 설정이 필요합니다.", status_code=503)
@@ -66,7 +66,8 @@ class OpsClient:
                     self.calls.append(now)
             try:
                 response = httpx.get(
-                    self.base + "/api/v1/" + path, params=query, timeout=6, follow_redirects=False,
+                    self.base + "/api/v1/" + path, params=query,
+                    timeout=httpx.Timeout(6, read=read_timeout), follow_redirects=False,
                     headers={"Authorization": f"Bearer {token}"}, trust_env=False,
                 )
             except httpx.HTTPError:
@@ -86,7 +87,9 @@ class OpsClient:
             return result
 
     def metrics(self, start: datetime, end: datetime, step: int):
-        data = self._read("metrics/summary", m.Metrics, service="maemusae-api", start=utc(start), end=utc(end), step=step)
+        # A complete KST day can take longer to aggregate than a live query.
+        data = self._read("metrics/summary", m.Metrics, service="maemusae-api", start=utc(start), end=utc(end),
+                          step=step, read_timeout=20 if step == 3600 else 6)
         if (data.start, data.end, data.step_sec) != (start, end, step):
             raise invalid_response()
         return data

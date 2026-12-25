@@ -6,6 +6,7 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
+import { dashboardValue, OPERATING_METRICS, previousDay } from "../src/app/watch/operatingMetrics.ts";
 
 // Compile the same component Next.js uses, without starting a server or requiring credentials.
 const hooks = registerHooks({
@@ -22,6 +23,19 @@ hooks.deregister();
 
 const fixture = name => JSON.parse(readFileSync(new URL("../../backend/tests/features/fixtures/ops/" + name + ".json", import.meta.url), "utf8"));
 const render = (view, data) => renderToStaticMarkup(createElement(view, { data }));
+
+test("종합 현황의 비교일은 한국 달력의 연도 경계와 윤일을 따른다", () => {
+  assert.equal(previousDay("2027-01-01"), "2026-12-31");
+  assert.equal(previousDay("2028-03-01"), "2028-02-29");
+});
+
+test("종합 현황의 오류율은 이미 백분율이며 0건과 미수집은 구분한다", () => {
+  const values = data => OPERATING_METRICS.map(metric => dashboardValue(data, metric));
+  assert.deepEqual(values({ request_count: 2500, http_5xx_rate: 1.92, login_failure_count: 0 }), ["2,500건", "1.92%", "0건"]);
+  assert.deepEqual(values({ request_count: 5, http_5xx_rate: 0, login_failure_count: 2 }), ["5건", "0.00%", "2건"]);
+  assert.deepEqual(values({ request_count: 0, http_5xx_rate: null, login_failure_count: 0 }), ["0건", "요청 없음", "0건"]);
+  assert.deepEqual(values({ request_count: null, http_5xx_rate: null }), ["데이터 없음", "데이터 없음", "데이터 없음"]);
+});
 
 test("SPEC 시간별 예시를 한국 시각과 5xx 건수·비율로 표시한다", () => {
   const data = fixture("hours");
