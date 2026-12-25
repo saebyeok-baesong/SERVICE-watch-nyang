@@ -1,5 +1,6 @@
 import { isAxiosError } from "axios";
-import type { ReactNode } from "react";
+import { ChevronDown } from "lucide-react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { docNo } from "../../_data";
 import { metricText, OPERATING_METRICS, useOperatingMetricComparison } from "../../homeData";
@@ -193,6 +194,53 @@ function DailyReportMetrics({ reportDate, citationLabels }: { reportDate: string
   );
 }
 
+function EvidenceSection({ evidence, renderEvidence }: {
+  evidence: ReportEvidence[];
+  renderEvidence: (item: ReportEvidence) => ReactNode;
+}) {
+  const list = useRef<HTMLUListElement>(null);
+  const listId = useId();
+  const [expanded, setExpanded] = useState(false);
+  const hasDetails = evidence.some(item => item.detail);
+
+  useEffect(() => {
+    const node = list.current;
+    if (!node || !hasDetails) return;
+    // Native details toggle events do not bubble. Keep the group button in sync with individual changes.
+    const sync = () => setExpanded(!node.querySelector("details:not([open])"));
+    node.addEventListener("toggle", sync, true);
+    return () => node.removeEventListener("toggle", sync, true);
+  }, [hasDetails]);
+
+  function toggleAll() {
+    const next = !expanded;
+    list.current?.querySelectorAll("details").forEach(detail => { detail.open = next; });
+    setExpanded(next);
+  }
+
+  return (
+    <section id="report-evidence" aria-labelledby="report-evidence-title" className={`${PAPER} mt-5 scroll-mt-4`}>
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b border-(--wn-line) pb-3">
+        <h2 id="report-evidence-title" className="text-xl font-semibold">인용 근거</h2>
+        <span className="text-sm text-(--wn-muted)">{evidence.length}건</span>
+        {hasDetails && (
+          <button type="button" aria-controls={listId} aria-expanded={expanded} onClick={toggleAll}
+            className="ml-auto inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-(--wn-navy) hover:bg-(--wn-paper)">
+            {expanded ? "전체 접기" : "자세히 보기"}
+            <ChevronDown className={`size-3.5 ${expanded ? "rotate-180" : ""}`} aria-hidden />
+          </button>
+        )}
+      </div>
+      {evidence.length ? (
+        <ul ref={list} id={listId}
+          className="grid gap-x-8 lg:grid-cols-2 [&>li]:border-(--wn-line) [&>li+li]:border-t lg:[&>li:nth-child(2)]:border-t-0">
+          {evidence.map(renderEvidence)}
+        </ul>
+      ) : <p className="mt-4 text-sm text-(--wn-muted)">이 문서에 저장된 인용 근거가 없습니다.</p>}
+    </section>
+  );
+}
+
 export function ReportDocument({ report, evidence, approvedTime, alignNavigationWithTabs, renderText, renderEvidence }: {
   report: ReportDocumentData;
   evidence: ReportEvidence[];
@@ -317,17 +365,6 @@ export function ReportDocument({ report, evidence, approvedTime, alignNavigation
       {renderText(appendix.replace(/^#{1,2}\s+별첨[^\S\n]*\r?\n/, ""), references, hasIncidentTimeline ? "incident" : "standard")}
     </section> : null}
 
-    <section id="report-evidence" aria-labelledby="report-evidence-title" className={`${PAPER} mt-5 scroll-mt-4`}>
-      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b border-(--wn-line) pb-3">
-        <h2 id="report-evidence-title" className="text-xl font-semibold">인용 근거</h2>
-        <span className="text-sm text-(--wn-muted)">{evidence.length}건</span>
-      </div>
-      {evidence.length ? (
-        <ul className="grid gap-x-8 lg:grid-cols-2 [&>li]:border-(--wn-line) [&>li+li]:border-t lg:[&>li:nth-child(2)]:border-t-0">
-          {evidence.map(renderEvidence)}
-        </ul>
-      )
-        : <p className="mt-4 text-sm text-(--wn-muted)">이 문서에 저장된 인용 근거가 없습니다.</p>}
-    </section>
+    <EvidenceSection key={number} evidence={evidence} renderEvidence={renderEvidence} />
   </div>;
 }
