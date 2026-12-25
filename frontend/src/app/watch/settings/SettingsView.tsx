@@ -31,7 +31,7 @@ export function SettingsView() {
   }
 
   return (
-    <>
+    <div className="mx-auto max-w-[1250px]">
       <div role="tablist" aria-label="설정" className="mb-4 flex flex-wrap gap-1">
         {Object.entries(visibleTabs).map(([key, t]) => (
           <button key={key} role="tab" type="button" aria-selected={tab === t} onClick={() => setTab(key)} className={`rounded px-4 py-2 text-sm font-medium ${tab === t ? "bg-(--wn-navy) text-(--wn-cream)" : "border border-(--wn-line) bg-white"}`}>
@@ -44,7 +44,7 @@ export function SettingsView() {
       {tab === "받는 곳·채널" ? <Channels /> : null}
       {tab === "일정·보관" ? <Schedule /> : null}
       {tab === "연동 상태" ? <Links /> : null}
-    </>
+    </div>
   );
 }
 

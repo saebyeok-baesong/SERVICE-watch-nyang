@@ -141,7 +141,7 @@ export function HomeView() {
   );
 
   return (
-    <>
+    <div className="mx-auto max-w-[1250px]">
       {disconnectedQueries.length > 0 ? (
         <div className="wn-card-surface mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 border border-[#eac5be] bg-[#fff7f4] px-3 py-2 text-sm">
           <span role="alert" className="font-semibold text-(--wn-danger)">DB 연결 실패</span>
@@ -325,6 +325,6 @@ export function HomeView() {
           ) : <p className="py-2 text-sm text-(--wn-muted)">처리할 일이 없습니다.</p>}
         </section>
       </div>
-    </>
+    </div>
   );
 }

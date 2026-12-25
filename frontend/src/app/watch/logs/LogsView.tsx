@@ -30,7 +30,7 @@ export function LogsView() {
   const params = useSearchParams();
   const visible = tabs.filter(t => !t.role || access[t.role]);
   const source = params.get("source") || "saved";
-  return <>
+  return <div className="mx-auto max-w-[1250px]">
     <nav className="mb-4 flex flex-wrap gap-2 text-sm" aria-label="로그 종류">
       {visible.map(t => <Link key={t.key} aria-current={source === t.key ? "page" : undefined}
         className={source === t.key ? "rounded-md bg-(--wn-navy) px-3 py-1.5 text-white" : button}
@@ -38,7 +38,7 @@ export function LogsView() {
     </nav>
     {source === "saved" ? <LocalSecurityLogsView /> : visible.some(t => t.key === source)
       ? <OpsLogs key={source} source={source} /> : <Card><p role="alert">조회할 수 없는 로그입니다.</p></Card>}
-  </>;
+  </div>;
 }
 
 function OpsLogs({ source }: { source: string }) {

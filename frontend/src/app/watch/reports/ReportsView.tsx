@@ -56,7 +56,7 @@ export function ReportsView() {
     tab === "daily" || area === "all" || INCIDENT_PREFIX[area].test(report.report_no)
   )) ?? [];
   return (
-    <>
+    <div className="mx-auto max-w-[1250px]">
       {canRead ? (
         <Card className="mb-4">
           <h2 className="mb-2 font-semibold">최종 승인본</h2>
@@ -154,6 +154,6 @@ export function ReportsView() {
           </tbody>
         </table>
       </Card>}
-    </>
+    </div>
   );
 }
