@@ -123,7 +123,8 @@ def test_invalid_interval_does_not_store_or_use_stale_data(db, upstream):
 
 
 @pytest.mark.parametrize("status,code", [(401, "OPS_AUTH"), (403, "OPS_FORBIDDEN"), (422, "OPS_INVALID_QUERY"),
-                                         (404, "OPS_NOT_FOUND"), (503, "OPS_UNAVAILABLE"), (302, "OPS_ERROR")])
+                                         (404, "OPS_NOT_FOUND"), (429, "OPS_RATE_LIMIT"), (502, "OPS_UNAVAILABLE"),
+                                         (503, "OPS_UNAVAILABLE"), (504, "OPS_TIMEOUT"), (302, "OPS_ERROR")])
 def test_upstream_errors_are_safe(upstream, status, code):
     calls, replies = upstream
     replies["logs"] = status
@@ -258,6 +259,32 @@ def yesterday(monkeypatch):
 
     monkeypatch.setattr(dashboard, "datetime", Clock)
     return date(2026, 12, 31)
+
+
+@pytest.mark.parametrize("error,status,code", [
+    (httpx.ReadTimeout, 504, "OPS_TIMEOUT"),
+    (httpx.ConnectError, 503, "OPS_NETWORK"),
+])
+def test_dashboard_transient_failure_does_not_poison_cache(
+    production, make_user, login, upstream, yesterday, error, status, code,
+):
+    make_user("retryreader", admin=True)
+    headers = login("retryreader")
+    calls, replies = upstream
+
+    def fail_once(params):
+        if len(calls) == 1:
+            raise error("private upstream detail")
+        return _full_day(yesterday)
+
+    replies["metrics/summary"] = fail_once
+    first = production.get(HOME_METRICS, headers=headers, params={"day": yesterday})
+    assert first.status_code == status and first.json()["code"] == code
+    assert "private upstream detail" not in first.text
+    for _ in range(2):
+        res = production.get(HOME_METRICS, headers=headers, params={"day": yesterday})
+        assert res.status_code == 200 and res.json()["report_date"] == str(yesterday)
+    assert len(calls) == 2 and calls[0] == calls[1]
 
 
 def test_operational_overview_uses_yesterday_even_before_collection(production, make_user, login, yesterday, monkeypatch):

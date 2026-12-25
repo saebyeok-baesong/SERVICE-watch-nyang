@@ -59,7 +59,8 @@ export function HomeView() {
     refetchInterval: 30_000,
   });
   const metrics = useHomeOpsMetrics(basisDay);
-  const comparison = useHomeOpsMetrics(comparisonDay);
+  // Do not start two expensive daily aggregations together on a cold cache.
+  const comparison = useHomeOpsMetrics(comparisonDay, metrics.isSuccess && !metrics.isFetching);
   let role: Role | null = null;
   if (access.isAdmin) role = "admin";
   else if (access.user?.roles.some(({ name }) => name === "WATCH_SECURITY")) role = "security";
@@ -243,7 +244,9 @@ export function HomeView() {
             <dd role="alert" className="text-xs text-(--wn-muted)">{opsError(opsIncidents.error)}{" "}
               <button type="button" className={textLink} onClick={() => void opsIncidents.refetch()}>다시 조회</button>
             </dd>
-          ) : <dd role="status" className="text-xs text-(--wn-muted)">사건·장애 조회 중</dd>}
+          ) : <dd role="status" className="text-xs text-(--wn-muted)">
+            {opsIncidents.failureCount ? "사건·장애 자동 재조회 중" : "사건·장애 조회 중"}
+          </dd>}
           {serviceDay && canReadIncidents && (incidentData ? (
             <dd className="mt-2 border-t border-(--wn-line) pt-1 text-xs">
               <button type="button" aria-expanded={casesOpen} aria-controls="home-incident-list"
@@ -328,7 +331,9 @@ export function HomeView() {
                   </div>
                 ))}
               </dl>
-              {comparison.isPending && <p role="status" className="mt-2 text-xs text-(--wn-muted)">비교 지표 조회 중</p>}
+              {comparison.isPending && <p role="status" className="mt-2 text-xs text-(--wn-muted)">
+                {comparison.failureCount ? "비교 지표 자동 재조회 중" : "비교 지표 조회 중"}
+              </p>}
               {comparison.isError && <p role="alert" className="mt-2 text-xs text-(--wn-muted)">
                 {comparisonDay} 비교 지표를 불러오지 못했습니다.{" "}
                 <button type="button" className={textLink} onClick={() => void comparison.refetch()}>다시 조회</button>
@@ -341,7 +346,9 @@ export function HomeView() {
             </div>
           ) : collection.isError ? (
             <p role="alert" className="text-sm text-(--wn-muted)">운영 지표 기준일을 확인하지 못했습니다.</p>
-          ) : <p role="status" className="text-sm text-(--wn-muted)">{basisDay ? "운영 지표 조회 중" : "운영 지표 기준일 확인 중"}</p>}
+          ) : <p role="status" className="text-sm text-(--wn-muted)">
+            {!basisDay ? "운영 지표 기준일 확인 중" : metrics.failureCount ? "운영 지표 자동 재조회 중" : "운영 지표 조회 중"}
+          </p>}
         </section>
         <section aria-labelledby="home-tasks-title" className={summaryItem}>
           <div className="mb-2 flex items-baseline justify-between gap-2">
