@@ -1,0 +1,29 @@
+{
+  "service": "maemusae-api",
+  "start": "2026-12-28T15:00:00.000Z",
+  "end": "2026-12-29T15:00:00.000Z",
+  "step_sec": 86400,
+  "expired": false,
+  "computed_at": "2026-12-30T00:10:00.000Z",
+  "total": {
+    "start": "2026-12-28T15:00:00.000Z",
+    "end": "2026-12-29T15:00:00.000Z",
+    "requests": null,
+    "server_errors": null,
+    "error_rate": null,
+    "p50_ms": null,
+    "p95_ms": null
+  },
+  "series": [
+    {
+      "start": "2026-12-28T15:00:00.000Z",
+      "end": "2026-12-29T15:00:00.000Z",
+      "requests": null,
+      "server_errors": null,
+      "error_rate": null,
+      "p50_ms": null,
+      "p95_ms": null
+    }
+  ],
+  "routes": []
+}

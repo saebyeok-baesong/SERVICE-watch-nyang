@@ -1,0 +1,8 @@
+{
+  "service": "maemusae-api",
+  "start": "2026-11-01T04:00:00.000Z",
+  "end": "2026-11-01T05:00:00.000Z",
+  "expired": true,
+  "logs": [],
+  "next_cursor": null
+}

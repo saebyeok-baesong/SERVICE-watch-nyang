@@ -108,6 +108,7 @@ def test_transfer_excludes_and_preserves_destination_alert_receipts(db, archive)
     receipts = text("SELECT * FROM public.wn_alert_receipt ORDER BY event_id")
     before = db.execute(receipts).all()
     assert "public.wn_alert_receipt" not in capture(db)["tables"]
+    assert "wn_log.daily_http_summary" not in capture(db)["tables"]
     inserted, verified = restore(db, archive)
     assert inserted["public.wn_report"] == 1 and verified["requests"] == 2
     assert db.execute(receipts).all() == before
@@ -314,7 +315,9 @@ def test_trial_preview_and_reset_preserve_accounts_audit_roles_and_ops(db, archi
         VALUES ('fixture', 'incident.created', 'test', '{}'::jsonb)
     """))
     record_event(db, event_name="test.before", category="audit", commit=False)
-    protected = ["public.users", "public.roles", "public.user_roles", "public.wn_alert_receipt", "public.alembic_version"]
+    db.execute(text("INSERT INTO wn_log.daily_http_summary VALUES ('2026-12-21', '{}'::jsonb)"))
+    protected = ["public.users", "public.roles", "public.user_roles", "public.wn_alert_receipt",
+                 "wn_log.daily_http_summary", "public.alembic_version"]
 
     def snapshot():
         return [db.scalars(text(f"SELECT to_jsonb(t) FROM {table} t ORDER BY 1")).all() for table in protected]

@@ -8,6 +8,9 @@ from uuid import uuid4
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.core.config import settings
+from app.features.ops.collection import collect_events
+from app.features.ops.daily import stored_metrics
 from app.features.watch_demo.home import DAILY_LOOKUP_TIME, HOME_COLLECTIONS, KST
 from app.features.watch_demo.log_events import log_dataset
 from app.features.watch_reports import ai_report, daily_ai
@@ -27,7 +30,7 @@ def report_window(now):
     return daily_window(now.date() - timedelta(days=1))
 
 
-def record_collections(db, start, end, now, logs):
+def record_collections(db, start, end, now, logs, http=None):
     demo = log_dataset() == "demo"
     counts = Counter(row["category"] for row in logs)
     # Count completed requests with an actual HTTP status, not alert or exception rows.
@@ -63,7 +66,16 @@ def record_collections(db, start, end, now, logs):
         if cid is None:
             continue
         metrics = [("event_count", counts[category], "건", None, None, "조회된 영역별 로그 행 수")]
-        if category == "application":
+        if category == "application" and http is not None:
+            total = http.total
+            metrics.extend([
+                ("request_count", total.requests, "건", None, None, "OPS HTTP 요청 수"),
+                ("http_5xx_count", total.server_errors, "건", None, None, "OPS HTTP 5xx 응답 수"),
+                ("http_5xx_rate", None if total.error_rate is None else total.error_rate * 100,
+                 "%", total.server_errors, total.requests or None, "OPS HTTP 5xx 응답 ÷ 전체 요청"),
+                ("login_failure_count", http.login_failures, "건", None, None, "POST /api/auth/login 401"),
+            ])
+        elif category == "application":
             metrics.extend([
                 ("request_count", len(statuses), "건", None, None, "HTTP 상태가 기록된 완료 요청"),
                 ("http_5xx_rate", 100 * errors / len(statuses) if statuses else None, "%",
@@ -76,7 +88,8 @@ def record_collections(db, start, end, now, logs):
                     (id, collection_id, metric_name, value, unit, status, numerator, denominator, method, generated_at)
                 VALUES (:id, :collection, :name, :value, :unit, :status, :numerator, :denominator, :method, :now)
                 ON CONFLICT (collection_id, metric_name) DO UPDATE SET value=excluded.value, status=excluded.status,
-                    numerator=excluded.numerator, denominator=excluded.denominator, generated_at=excluded.generated_at
+                    numerator=excluded.numerator, denominator=excluded.denominator, generated_at=excluded.generated_at,
+                    method=excluded.method
             """), {
                 "id": uuid4(), "collection": cid, "name": name, "value": value,
                 "unit": unit, "status": "available" if value is not None else "unavailable",
@@ -123,18 +136,32 @@ def _collect_input(db, number, bounds, now):
         return None
     try:
         with db.begin():
-            # Only logs already imported into the service DB are eligible.
+            use_ops = params["dataset"] == "production" and bool(settings.ops_api_fullstack_token.get_secret_value())
+            http = None
+            if use_ops and claim == "claimed":
+                http = stored_metrics(db, day)
+                if http is None:
+                    raise RuntimeError("OPS_DAILY_METRICS_MISSING")
+                collect_events(db, start, end, cutoff)
             logs = read_logs(db, start, end, cutoff)
             ready = {"security", "infrastructure"}.issubset(row["category"] for row in logs)
             if claim == "claimed":
-                record_collections(db, start, end, now, logs)
+                record_collections(db, start, end, now, logs, http)
                 targets = db.execute(HOME_COLLECTIONS, params).mappings().all()
                 ready = ready and all(row["status"] == "complete" for row in targets)
                 _finish_lookup(db, day, "complete" if ready else "check")
             if not ready:
                 return None
             # Commit aggregates and the exact analysis input together, before calling the model.
-            return ai_report.save_input(db, daily_ai.capture(number, day, logs))
+            metrics = db.execute(text("""
+                SELECT m.id, m.metric_name, m.value, m.unit, m.numerator, m.denominator
+                FROM wn_log.daily_metric m JOIN wn_log.daily_collection c ON c.id=m.collection_id
+                WHERE c.report_date=:day AND c.service=:service AND c.category='application'
+                  AND c.provider='service' AND m.status='available'
+                  AND m.metric_name IN ('request_count','http_5xx_count','http_5xx_rate','login_failure_count')
+                ORDER BY m.metric_name
+            """), params).mappings().all() if use_ops else []
+            return ai_report.save_input(db, daily_ai.capture(number, day, logs, metrics))
     except (SQLAlchemyError, ValueError, RuntimeError):
         if claim == "claimed" and not db.invalidated:
             with db.begin():

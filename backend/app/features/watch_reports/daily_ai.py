@@ -50,15 +50,29 @@ class DraftAnalysis(BaseModel):
     review: list[CitedParagraph] = Field(max_length=5)
 
 
-def capture(number, day, logs):
+def capture(number, day, logs, metrics=()):
     sources = event_sources(logs)
+    labels = {"request_count": "전체 요청", "http_5xx_count": "5xx 오류",
+              "http_5xx_rate": "5xx 오류율", "login_failure_count": "로그인 실패"}
+    for index, metric in enumerate(metrics, 1):
+        label = labels[metric["metric_name"]]
+        summary = f"{label} {metric['value']}{metric['unit']}"
+        if metric["denominator"]:
+            summary += f" ({metric['numerator']}/{metric['denominator']}건)"
+        sources.append({"ref": f"M{index:02}", "source_type": "metric_aggregate",
+                        "source_id": str(metric["id"]), "summary": summary})
     payload = {
         "kind": "daily", "day_kst": day.isoformat(), "dataset": log_dataset(),
-        "events": [{k: v for k, v in row.items() if k != "source_id"} for row in sources],
+        "events": [{k: v for k, v in row.items() if k != "source_id"} for row in sources[:len(logs)]],
     }
+    if metrics:
+        payload["metrics"] = [{"ref": row["ref"], "summary": row["summary"]} for row in sources[len(logs):]]
+    prompt = SYSTEM_PROMPT
+    if metrics:
+        prompt += " HTTP 지표는 metrics의 M 코드를 근거로 쓰고 실패 탐지 이벤트 수와 로그인 401 건수를 구분하세요."
     return {
         "number": number, "kind": "daily", "day": day, "incident": None,
-        "provider": "openai", "model": llm_settings.llm_model, "system_prompt": SYSTEM_PROMPT,
+        "provider": "openai", "model": llm_settings.llm_model, "system_prompt": prompt,
         "request_text": json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
         "sources": json.dumps(sources, ensure_ascii=False),
     }
@@ -109,16 +123,22 @@ def render_draft(snapshot, output, now):
         for item in paragraphs:
             content = safe_text(item.text)
             ids = list(dict.fromkeys(item.ref_ids))
-            if not content or re.search(r"근거[- ]?\d|(?<![a-zA-Z0-9])L\d{2,}", content):
+            if not content or re.search(r"근거[- ]?\d|(?<![a-zA-Z0-9])[LM]\d{2,}", content):
                 raise LLMError("REPORT_INVALID_TEXT", "보고서 문장 형식이 올바르지 않습니다.")
             for ref in ids:
                 if ref not in selected:
                     selected[ref] = len(selected) + 1
             body.append(content + " " + " ".join(f"[근거-{selected[ref]}]" for ref in ids))
         body.append("")
-    cited = sorted(selected, key=lambda ref: sources[ref]["time"])
-    appendix = ["## 분석 입력 범위", f"{snapshot['report_date']} KST · 분석 로그 {len(sources)}건"]
+    logs = {ref: row for ref, row in sources.items() if row["source_type"] != "metric_aggregate"}
+    cited = sorted((ref for ref in selected if ref in logs), key=lambda ref: sources[ref]["time"])
+    appendix = ["## 분석 입력 범위", f"{snapshot['report_date']} KST · 분석 로그 {len(logs)}건"]
     appendix.append("전일 00:00~23:59 발생 · 다음 날 오전 08:30까지 수신")
+    for ref, row in sources.items():
+        if row["source_type"] == "metric_aggregate":
+            if ref not in selected:
+                selected[ref] = len(selected) + 1
+            appendix.append(f"{row['summary']} [근거-{selected[ref]}]")
     appendix.extend(["", "## 주요 기록 (KST)"])
     for ref in cited:
         row = sources[ref]

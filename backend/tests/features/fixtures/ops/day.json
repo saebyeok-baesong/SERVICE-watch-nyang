@@ -1,0 +1,38 @@
+{
+  "date": "2026-12-21",
+  "service": "maemusae-api",
+  "start": "2026-12-20T15:00:00.000Z",
+  "end": "2026-12-21T15:00:00.000Z",
+  "expired": false,
+  "server_spans": 1520,
+  "error_spans": 2,
+  "routes": [
+    {
+      "method": "GET",
+      "route": "/api/auth/terms",
+      "requests": 760,
+      "server_errors": 0,
+      "error_rate": 0.0,
+      "p95_ms": 4.1,
+      "max_ms": 31.2
+    },
+    {
+      "method": "GET",
+      "route": "/api/orders/{order_id}",
+      "requests": 40,
+      "server_errors": 2,
+      "error_rate": 0.05,
+      "p95_ms": 690.0,
+      "max_ms": 812.4
+    },
+    {
+      "method": "GET",
+      "route": null,
+      "requests": 3,
+      "server_errors": 0,
+      "error_rate": 0.0,
+      "p95_ms": 1.2,
+      "max_ms": 1.3
+    }
+  ]
+}
