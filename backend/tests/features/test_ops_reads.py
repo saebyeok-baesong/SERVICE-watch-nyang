@@ -260,6 +260,73 @@ def yesterday(monkeypatch):
     return date(2026, 12, 31)
 
 
+def test_operational_overview_uses_yesterday_even_before_collection(production, make_user, login, yesterday, monkeypatch):
+    make_user("overviewuser", admin=True)
+    headers = login("overviewuser")
+    path = "/api/watch/dashboard/overview"
+    assert production.get(path).status_code == 401
+    overview = production.get(path, headers=headers)
+    assert "no-store" in overview.headers["cache-control"]
+    assert overview.json() == {"target_date": str(yesterday), "status": "scheduled", "collections": []}
+    monkeypatch.setattr(settings, "watch_log_dataset", "demo")
+    res = production.get(path, headers=headers, params={"dataset": "production"})
+    assert res.json() == {"target_date": str(yesterday), "status": "unconfigured", "collections": []}
+    assert production.get("/api/watch/dashboard/reports?operational=true", headers=headers).status_code == 409
+
+
+def test_home_incident_counts_and_role_boundaries(db, production, make_user, login, upstream, yesterday):
+    calls, replies = upstream
+    make_user("incidentadmin", admin=True)
+    make_user("incidentviewer")
+    admin = login("incidentadmin")
+    path = "/api/watch/dashboard/ops-incidents"
+    query = {"day": yesterday}
+    assert production.get(path, params=query).status_code == 401
+    assert production.get(path, headers=login("incidentviewer"), params=query).status_code == 403
+    assert production.get(path, headers=admin, params={"day": yesterday - timedelta(days=1)}).status_code == 422
+    assert not calls
+    daily_path = f"reports/daily/{yesterday}"
+    item = {"alert_started_at": "2026-12-30T15:00:00Z", "status": "runbook", "alertname": "private"}
+    replies[daily_path] = {
+        "date": str(yesterday), "security": {"new_count": 0, "posted_at": None},
+        "incidents": [
+            dict(item, incident_id="000000000001", display_id="INF-20261231-001", alert_resolved_at=None),
+            dict(item, incident_id="000000000002", display_id=None, alert_resolved_at="2026-12-31T01:00:00Z"),
+            dict(item, incident_id="000000000003", display_id="SEC-20261231-001"),
+        ],
+    }
+    result = production.get(path, headers=admin, params=query)
+    assert "no-store" in result.headers["cache-control"]
+    infra = {"infra_open": 1, "infra_resolved": 1, "at_limit": False}
+    security = {"security_new": 0}
+    assert result.json() == {"report_date": str(yesterday), **infra, **security}
+    for role, expected in (("WATCH_INFRA", infra), ("WATCH_SECURITY", security)):
+        username = role.lower().replace("_", "")
+        user = make_user(username)
+        db.execute(text("INSERT INTO user_roles(user_id,role_id) SELECT :uid,id FROM roles WHERE code=:role"),
+                   {"uid": user.id, "role": role})
+        db.commit()
+        res = production.get(path, headers=login(username), params=query)
+        assert res.json() == {"report_date": str(yesterday), **expected}
+    assert calls == [(daily_path, {})]
+
+
+@pytest.mark.parametrize("scenario", ["no_summary", "wrong_day", "failed"])
+def test_home_incidents_missing_and_error(production, make_user, login, upstream, yesterday, scenario):
+    _, replies = upstream
+    make_user("dailyops", admin=True)
+    day = yesterday - timedelta(days=1) if scenario == "wrong_day" else yesterday
+    replies[f"reports/daily/{yesterday}"] = (
+        503 if scenario == "failed" else {"date": str(day), "incidents": [], "security": None}
+    )
+    res = production.get("/api/watch/dashboard/ops-incidents", headers=login("dailyops"), params={"day": yesterday})
+    if scenario == "no_summary":
+        assert res.json() == {"report_date": str(yesterday), "infra_open": 0, "infra_resolved": 0,
+                              "at_limit": False, "security_new": None}
+    else:
+        assert res.status_code == (502 if scenario == "wrong_day" else 503)
+
+
 @pytest.mark.parametrize("dataset", ["demo", "production"])
 def test_home_ops_daily_window_roles_and_no_writes(db, production, make_user, login, upstream, yesterday, dataset, monkeypatch):
     monkeypatch.setattr(settings, "watch_log_dataset", dataset)

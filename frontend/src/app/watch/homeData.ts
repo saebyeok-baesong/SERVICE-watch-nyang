@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { isAxiosError } from "axios";
 
 import { readReport, useWatchReadAccess } from "./_components/readAccess";
-import type { DashboardMetrics, MetricValue } from "./operatingMetrics";
+import type { CollectionStatus, DashboardMetrics, MetricValue } from "./operatingMetrics";
 
 export type HomeCollection = {
   target: "infrastructure" | "security" | "security_incident";
@@ -12,20 +12,17 @@ export type HomeCollection = {
 };
 
 type HomeCollectionOverview = {
-  basis_date: string | null;
   target_date: string;
-  status: "scheduled" | "waiting" | "running" | "complete" | "check" | "failed";
+  status: CollectionStatus;
   collections: HomeCollection[];
 };
 
 export function useHomeCollectionOverview(enabled = true) {
   const access = useWatchReadAccess();
   return useQuery({
-    queryKey: ["watch", "home3", "collection-overview", access.scope],
+    queryKey: ["watch", "home3", "operational-overview", access.scope],
     queryFn: async ({ signal }) => {
-      const result = await readReport<HomeCollectionOverview>("/dashboard", {
-        signal, params: { collection_overview: true },
-      });
+      const result = await readReport<HomeCollectionOverview>("/dashboard/overview", { signal });
       if (!Array.isArray(result.collections) || !result.target_date) {
         throw new Error("수집 현황 조회 결과가 없습니다.");
       }
@@ -47,7 +44,31 @@ export type HomeIncident = {
   earlier: boolean;
 };
 
-export type HomeIncidents = { open_incidents: HomeIncident[]; completed_incidents: HomeIncident[] };
+export type HomeIncidents = { report_date: string; open_incidents: HomeIncident[]; completed_incidents: HomeIncident[] };
+
+type OpsIncidents = {
+  report_date: string;
+  infra_open?: number;
+  infra_resolved?: number;
+  at_limit?: boolean;
+  security_new?: number | null;
+};
+
+export function useHomeOpsIncidents(day: string | null) {
+  const access = useWatchReadAccess();
+  return useQuery({
+    queryKey: ["watch", "home3", "ops-incidents", access.scope, day],
+    queryFn: async ({ signal }) => {
+      const data = await readReport<OpsIncidents>("/dashboard/ops-incidents", { params: { day }, signal });
+      if (data.report_date !== day) throw new Error("사건 조회 날짜가 다릅니다.");
+      return data;
+    },
+    enabled: day !== null && access.canRead,
+    staleTime: 60_000,
+    refetchInterval: 60_000,
+    retry: false,
+  });
+}
 
 type HomeMetric = {
   metric_name: string;

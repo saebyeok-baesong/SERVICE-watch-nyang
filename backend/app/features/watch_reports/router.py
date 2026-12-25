@@ -1,6 +1,6 @@
 """Authenticated dashboard, logs and report management from the service database."""
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Literal, Never
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.audit.service import record_event
 from app.core.database import get_db
 from app.core.principal import ADMIN_ROLE, Principal, require_login
-from app.features.ops.client import OpsClient, get_client
+from app.features.ops.client import OpsClient, get_client, invalid_response
 from app.features.ops.daily import daily_metrics, stored_metrics
 from app.features.ops.models import Count
 from app.features.watch_demo import home
@@ -52,6 +52,48 @@ def dashboard(
             db, dataset=log_dataset(), metrics_date=metrics_date, incidents_date=incidents_date,
             incident_area=area, collection_date=collection_date, collection_overview=collection_overview or sections == 0,
         )
+
+
+@router.get("/dashboard/overview", tags=["watch-dashboard"])
+def dashboard_overview(response: Response, db: Database):
+    """The operational day advances at KST midnight, independently of the 08:30 collection."""
+    response.headers["Cache-Control"] = "private, no-store"
+    now = datetime.now(home.KST)
+    if log_dataset() != "production":
+        return {"target_date": now.date() - timedelta(days=1), "status": "unconfigured", "collections": []}
+    with home.log_read_errors():
+        overview = home.read_home_collection_overview(db, now=now, dataset="production")
+    return {key: overview[key] for key in ("target_date", "status", "collections")}
+
+
+class DashboardIncidents(BaseModel):
+    report_date: date
+    infra_open: Count | None = None
+    infra_resolved: Count | None = None
+    at_limit: bool | None = None
+    security_new: Count | None = None
+
+
+@router.get("/dashboard/ops-incidents", tags=["watch-dashboard"], response_model_exclude_unset=True)
+def dashboard_ops_incidents(
+    day: date, response: Response, principal: Login, client: Annotated[OpsClient, Depends(get_client)],
+) -> DashboardIncidents:
+    """Only expose counts. OPS groups by alert start day, and its status is the analysis state."""
+    response.headers["Cache-Control"] = "private, no-store"
+    area = authorized_log_area(principal, "all")
+    if day != datetime.now(home.KST).date() - timedelta(days=1):
+        raise HTTPException(422, "한국 시간 기준 어제만 조회할 수 있습니다.")
+    summary = client.daily_summary(day)
+    result = {"report_date": day}
+    if area != "security":
+        infra = [row for row in summary.incidents if not row.display_id or row.display_id.startswith("INF-")]
+        if any(row.alert_started_at and row.alert_started_at.astimezone(home.KST).date() != day for row in infra):
+            raise invalid_response()
+        resolved = sum(row.alert_resolved_at is not None for row in infra)
+        result.update(infra_open=len(infra) - resolved, infra_resolved=resolved, at_limit=len(summary.incidents) >= 200)
+    if area != "infrastructure":
+        result["security_new"] = summary.security.new_count if summary.security else None
+    return DashboardIncidents.model_validate(result)
 
 
 class DashboardMetrics(BaseModel):
@@ -100,10 +142,14 @@ def logs(
 
 
 @router.get("/dashboard/reports", tags=["watch-dashboard"])
-def dashboard_reports(response: Response, principal: Login, db: Database, daily_date: date | None = None):
+def dashboard_reports(
+    response: Response, principal: Login, db: Database, daily_date: date | None = None, operational: bool = False,
+):
     response.headers["Cache-Control"] = "private, no-store"
+    if operational and log_dataset() != "production":
+        raise HTTPException(409, "운영 보고서가 연동되지 않았습니다.")
     with home.log_read_errors():
-        return home.read_report_list(db, principal, daily_date=daily_date)
+        return home.read_report_list(db, principal, daily_date=daily_date, operational=operational)
 
 
 def audited(db, principal, number, event, result):

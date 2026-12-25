@@ -6,7 +6,7 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
-import { dashboardValue, OPERATING_METRICS, previousDay } from "../src/app/watch/operatingMetrics.ts";
+import { dashboardDays, dashboardValue, OPERATING_METRICS, previousDay } from "../src/app/watch/operatingMetrics.ts";
 
 // Compile the same component Next.js uses, without starting a server or requiring credentials.
 const hooks = registerHooks({
@@ -27,6 +27,22 @@ const render = (view, data) => renderToStaticMarkup(createElement(view, { data }
 test("종합 현황의 비교일은 한국 달력의 연도 경계와 윤일을 따른다", () => {
   assert.equal(previousDay("2027-01-01"), "2026-12-31");
   assert.equal(previousDay("2028-03-01"), "2028-02-29");
+});
+
+test("수집 시각 전이나 수집 실패 시에도 보고서와 사건은 운영 기준일을 유지한다", () => {
+  const overview = { target_date: "2027-01-01", basis_date: "2026-12-21" };
+  for (const status of ["scheduled", "waiting", "running", "failed", "check", "complete"]) {
+    assert.deepEqual(dashboardDays({ ...overview, status }), {
+      basisDay: "2027-01-01", comparisonDay: "2026-12-31", serviceDay: "2027-01-01",
+    });
+  }
+});
+
+test("시연 설정에서는 통합 API만 조회하고 기준일을 확인하기 전에는 조회하지 않는다", () => {
+  assert.deepEqual(dashboardDays({ target_date: "2026-12-24", status: "unconfigured" }), {
+    basisDay: "2026-12-24", comparisonDay: "2026-12-23", serviceDay: null,
+  });
+  assert.deepEqual(dashboardDays(), { basisDay: null, comparisonDay: null, serviceDay: null });
 });
 
 test("종합 현황의 오류율은 이미 백분율이며 0건과 미수집은 구분한다", () => {

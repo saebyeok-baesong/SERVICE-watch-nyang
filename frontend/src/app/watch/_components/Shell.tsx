@@ -57,9 +57,8 @@ function HeaderBar({ name }: { name: string }) {
   const logout = useLogout();
   const { status: published } = useContext(StatusCtx);
   const collection = useHomeCollectionOverview(pathname === "/watch");
-  const basisDay = collection.data?.basis_date;
-  const basisLabel = basisDay ? `보고서·사건 기준일 ${basisDay} (KST)` : collection.isPending
-    ? "보고서·사건 기준일 확인 중" : collection.isError ? "보고서·사건 기준일 확인 실패" : "보고서·사건 집계 대기 중";
+  const basisLabel = collection.isSuccess ? `운영 기준일 ${collection.data.target_date} (KST)`
+    : collection.isError ? "운영 기준일 확인 실패" : "운영 기준일 확인 중";
   const head: { title: string; sub: string; status?: ReportStatus | null; step?: number; doc?: { id: string; version: number; rest: string } } | null = pathname === "/watch"
     ? { title: "종합 현황", sub: basisLabel }
     : pathname.startsWith("/watch/incidents/") ? { title: "사건·장애 상세", sub: "시각은 한국 시간으로 표시" }

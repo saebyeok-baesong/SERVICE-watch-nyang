@@ -13,6 +13,8 @@ from app.core.config import settings
 from app.core.exceptions import AppError
 from app.features.ops import models as m
 
+# A full KST day can take longer to aggregate than a live query.
+DAILY_READ_TIMEOUT = 20
 BASES = {
     "http://ops-api.watchnyang.svc:8000", "http://ops-api:8000",
     "http://ops-api.watchnyang.svc.cluster.local:8000", "https://ops-api.watchnyang.click",
@@ -87,9 +89,8 @@ class OpsClient:
             return result
 
     def metrics(self, start: datetime, end: datetime, step: int):
-        # A complete KST day can take longer to aggregate than a live query.
         data = self._read("metrics/summary", m.Metrics, service="maemusae-api", start=utc(start), end=utc(end),
-                          step=step, read_timeout=20 if step == 3600 else 6)
+                          step=step, read_timeout=DAILY_READ_TIMEOUT if step == 3600 else 6)
         if (data.start, data.end, data.step_sec) != (start, end, step):
             raise invalid_response()
         return data
@@ -121,11 +122,17 @@ class OpsClient:
             raise invalid_response()
         return {"incident": info, "metrics": impact, "traces": spans}
 
+    def daily_summary(self, day: date):
+        report = self._read(f"reports/daily/{day.isoformat()}", m.Daily, read_timeout=DAILY_READ_TIMEOUT)
+        if report.date != day:
+            raise invalid_response()
+        return report
+
     def daily(self, day: date):
-        path = f"reports/daily/{day.isoformat()}"
-        report = self._read(path, m.Daily)
-        traces = self._read(path + "/traces", m.DailyTraces, service="maemusae-api")
-        if report.date != day or traces.date != day:
+        report = self.daily_summary(day)
+        traces = self._read(f"reports/daily/{day.isoformat()}/traces", m.DailyTraces,
+                            service="maemusae-api", read_timeout=DAILY_READ_TIMEOUT)
+        if traces.date != day:
             raise invalid_response()
         return report, traces
 

@@ -537,7 +537,14 @@ def _add_report_authors(db: Session, rows: list[dict]) -> None:
         row["author_name"] = authors.get(row["revision_id"])
 
 
-def visible_reports(db: Session, principal: Principal, *, include_author: bool = False):
+# Apply this only after resolving the visible revision. A previous operational
+# revision must never be substituted for an unverified current approval or task.
+_OPERATIONAL_REVISION = """
+    (SELECT bool_and(e.source_system = 'wn_log') FROM wn_report_evidence e WHERE e.revision_id = v.id)
+"""
+
+
+def visible_reports(db: Session, principal: Principal, *, include_author: bool = False, operational: bool = False):
     """The dashboard, list and detail resolve the same completed approval."""
     approved = {r["report_no"]: r for r in approved_documents(db, user_id=principal.user_id)}
     rows = [dict(row) for row in _accessible_reports(db, principal) if row["report_no"] not in approved]
@@ -549,6 +556,12 @@ def visible_reports(db: Session, principal: Principal, *, include_author: bool =
             row.pop("approved_at")
             row.pop("approval_request_id")
             rows.append({**row, "my_task": None, "pending_step": None})
+    if operational and rows:
+        verified = set(db.scalars(text(f"""
+            SELECT v.id FROM wn_report_revision v
+            WHERE v.id = ANY(CAST(:ids AS uuid[])) AND {_OPERATIONAL_REVISION}
+        """), {"ids": [row["revision_id"] for row in rows]}))
+        rows = [row for row in rows if row["revision_id"] in verified]
     if include_author:
         _add_report_authors(db, rows)
     for row in rows:
@@ -570,14 +583,15 @@ def read_report_menu(db: Session, principal: Principal):
     return {"reports": rows}
 
 
-def read_report_list(db: Session, principal: Principal, *, daily_date: date | None = None):
-    rows = visible_reports(db, principal)
+def read_report_list(db: Session, principal: Principal, *, daily_date: date | None = None, operational: bool = False):
+    rows = visible_reports(db, principal, operational=operational)
     daily_missing = None
     if daily_date is not None:
-        daily_missing = not db.scalar(text("""
+        daily_missing = not db.scalar(text(f"""
             SELECT EXISTS (
                 SELECT 1 FROM wn_report r JOIN wn_report_revision v ON v.report_id = r.id
                 WHERE r.kind='daily' AND r.report_date=:day AND v.deleted_yn='N'
+                  AND (NOT :operational OR {_OPERATIONAL_REVISION})
             )
-        """), {"day": daily_date})
+        """), {"day": daily_date, "operational": operational})
     return {"reports": rows, "daily_missing": daily_missing}

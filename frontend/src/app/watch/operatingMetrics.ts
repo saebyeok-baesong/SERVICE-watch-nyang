@@ -6,6 +6,18 @@ export function previousDay(day: string) {
   return previous.toISOString().slice(0, 10);
 }
 
+export type CollectionStatus = "scheduled" | "waiting" | "running" | "complete" | "check" | "failed" | "unconfigured";
+
+// The service DB may be in demo mode while OPS still serves real daily totals.
+export function dashboardDays(overview?: { target_date: string; status: CollectionStatus }) {
+  const basisDay = overview?.target_date ?? null;
+  return {
+    basisDay,
+    comparisonDay: basisDay ? previousDay(basisDay) : null,
+    serviceDay: overview?.status === "unconfigured" ? null : basisDay,
+  };
+}
+
 export const OPERATING_METRICS = [
   { key: "request_count", name: "전체 요청 수", unit: "건" },
   { key: "http_5xx_rate", name: "서버 오류율 (5xx)", unit: "%" },
