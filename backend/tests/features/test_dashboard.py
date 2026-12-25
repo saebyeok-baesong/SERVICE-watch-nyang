@@ -311,6 +311,26 @@ def test_report_progress_and_personal_tasks(db, production, make_user, login):
     assert author[daily]["revision_no"] == 0 and author[daily]["status"] == "draft"
     assert author[prior]["my_task"] == "revise" and author[urgent]["my_task"] is None
     assert all(row["my_task"] is None for row in reports(None).values())
+    # Only the visible revision with verified service citations belongs in the operational view.
+    db.execute(text("""
+        INSERT INTO wn_report_evidence(id, revision_id, ref_label, source_system, source_type, source_id)
+        SELECT gen_random_uuid(), v.id, 'ref', CASE WHEN r.kind='daily' THEN 'local_demo' ELSE 'wn_log' END,
+               'event', 'fixture'
+        FROM wn_report_revision v JOIN wn_report r ON r.id=v.report_id
+        WHERE r.report_no IN (:urgent, :daily)
+    """), {"urgent": urgent, "daily": daily})
+    path = "/api/watch/dashboard/reports?operational=true&daily_date=2026-12-17"
+    operational = production.get(path, headers=admin).json()
+    assert operational["daily_missing"] is True
+    assert [r["report_no"] for r in operational["reports"]] == [urgent]
+    assert production.get(path, headers=login(first.login_id)).json()["reports"][0]["my_task"] == "approve"
+    assert production.get(path, headers=login(outsider.login_id)).json()["reports"] == []
+    db.execute(text("""
+        INSERT INTO wn_report_evidence(id, revision_id, ref_label, source_system, source_type, source_id)
+        SELECT gen_random_uuid(), revision_id, 'mixed', 'local_demo', 'event', 'demo'
+        FROM wn_report_evidence WHERE source_system='wn_log'
+    """))
+    assert production.get(path, headers=admin).json()["reports"] == []
     db.execute(text("""
         INSERT INTO wn_report_revision(id,report_id,revision_no,title,body_markdown,status,source_type,created_by)
         VALUES(gen_random_uuid(), :report, 2, 'edited', 'internal-body', 'completed', 'human', :owner)

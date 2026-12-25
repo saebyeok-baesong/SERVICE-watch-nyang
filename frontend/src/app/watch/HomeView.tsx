@@ -10,9 +10,9 @@ import { useAuthDialog } from "@/meerkit";
 import { IncidentColumns } from "./_components/IncidentColumns";
 import { readReport, useWatchReadAccess } from "./_components/readAccess";
 import { ROLES, docNo, type Role } from "./_data";
-import { isHomeDatabaseUnavailable, useHomeCollectionOverview, useHomeOpsMetrics, type HomeIncidents } from "./homeData";
+import { isHomeDatabaseUnavailable, useHomeCollectionOverview, useHomeOpsIncidents, useHomeOpsMetrics, type HomeIncidents } from "./homeData";
 import { groupHomeReports, HomeReportProgress, homeReportHref, homeReportStatus, homeReportTitle, type HomeReport } from "./HomeReports";
-import { dashboardValue, metricText, OPERATING_METRICS, previousDay } from "./operatingMetrics";
+import { dashboardDays, dashboardValue, metricText, OPERATING_METRICS } from "./operatingMetrics";
 import { opsError } from "./operations/useOps";
 
 const COLLECTION_TARGETS = [
@@ -28,6 +28,7 @@ const COLLECTION_STATUS = {
   scheduled: { label: "조회 예정", tone: "text-(--wn-muted)", border: "border-(--wn-line) bg-(--wn-paper)" },
   waiting: { label: "조회 대기", tone: "text-(--wn-muted)", border: "border-(--wn-line) bg-(--wn-paper)" },
   running: { label: "조회 중", tone: "text-(--wn-navy)", border: "border-(--wn-line) bg-(--wn-paper)" },
+  unconfigured: { label: "운영 수집 미연동", tone: "text-[#885321]", border: "border-[#ead7be] bg-[#fcf1e3]" },
 } as const;
 const receivedKst = new Intl.DateTimeFormat("ko-KR", {
   timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
@@ -45,42 +46,39 @@ export function HomeView() {
   const access = useWatchReadAccess();
   const openAuth = useAuthDialog(state => state.openDialog);
   const collection = useHomeCollectionOverview();
-  const basisDay = collection.data?.basis_date ?? null;
-  const basisMessage = collection.isPending ? "집계 기준일 확인 중"
-    : collection.isError ? "집계 기준일을 확인하지 못했습니다." : "조회 완료된 데이터가 없습니다.";
+  const { basisDay, comparisonDay, serviceDay } = dashboardDays(collection.isSuccess ? collection.data : undefined);
+  const basisMessage = collection.isPending ? "운영 기준일 확인 중" : "운영 기준일을 확인하지 못했습니다.";
   const reports = useQuery({
-    queryKey: ["watch", "home3", "reports", access.scope, basisDay],
+    queryKey: ["watch", "home3", "reports", "operational", access.scope, serviceDay],
     queryFn: ({ signal }) => readReport<{ reports: HomeReport[]; daily_missing: boolean | null }>("/dashboard/reports", {
       signal,
-      params: { daily_date: basisDay ?? undefined },
+      params: { daily_date: serviceDay, operational: true },
     }),
-    enabled: access.canRead,
+    enabled: access.canRead && serviceDay !== null,
     retry: false,
     refetchInterval: 30_000,
   });
-  // The server supplies yesterday in KST even when the latest report is several days old.
-  const metricsDay = collection.data?.target_date ?? null;
-  const comparisonDay = metricsDay ? previousDay(metricsDay) : null;
-  const metrics = useHomeOpsMetrics(metricsDay);
+  const metrics = useHomeOpsMetrics(basisDay);
   const comparison = useHomeOpsMetrics(comparisonDay);
   let role: Role | null = null;
   if (access.isAdmin) role = "admin";
   else if (access.user?.roles.some(({ name }) => name === "WATCH_SECURITY")) role = "security";
   else if (access.user?.roles.some(({ name }) => name === "WATCH_INFRA")) role = "infra";
   const canReadIncidents = access.canRead && role !== null;
+  const opsIncidents = useHomeOpsIncidents(canReadIncidents ? basisDay : null);
   const incidents = useQuery({
-    queryKey: ["watch", "home3", "incidents", basisDay, access.scope],
+    queryKey: ["watch", "home3", "incidents", "operational", serviceDay, access.scope],
     queryFn: async ({ signal }) => {
       const result = await readReport<HomeIncidents>("/dashboard", {
         signal,
-        params: { incidents_date: basisDay },
+        params: { incidents_date: serviceDay },
       });
-      if (!Array.isArray(result.open_incidents) || !Array.isArray(result.completed_incidents)) {
+      if (result.report_date !== serviceDay || !Array.isArray(result.open_incidents) || !Array.isArray(result.completed_incidents)) {
         throw new Error("사건 조회 결과가 없습니다.");
       }
       return result;
     },
-    enabled: canReadIncidents && basisDay !== null,
+    enabled: canReadIncidents && serviceDay !== null,
     retry: false,
     refetchInterval: 30_000,
   });
@@ -109,7 +107,8 @@ export function HomeView() {
   });
   const collectionStatus = COLLECTION_STATUS[collectionState];
 
-  const incidentData = canReadIncidents && incidents.isSuccess ? incidents.data : undefined;
+  const incidentData = serviceDay && canReadIncidents && incidents.isSuccess ? incidents.data : undefined;
+  const opsData = canReadIncidents && opsIncidents.isSuccess ? opsIncidents.data : undefined;
   const openIncidents = incidentData?.open_incidents ?? [];
   const completedIncidents = incidentData?.completed_incidents ?? [];
 
@@ -128,6 +127,8 @@ export function HomeView() {
     reportMessage = "로그인 후 조회할 수 있습니다.";
     reportNotice = <button type="button" className={outlineButton} onClick={() => openAuth("login")}>로그인</button>;
   } else if (!access.canRead) reportMessage = "계정 정보를 확인하지 못했습니다.";
+  else if (!basisDay) reportMessage = basisMessage;
+  else if (!serviceDay) reportMessage = "운영 보고서 미연동";
   else if (reports.isError) {
     reportMessage = "보고서를 불러오지 못했습니다.";
     if (!reportsDisconnected) {
@@ -138,8 +139,9 @@ export function HomeView() {
   const visibleReports = reportMessage ? [] : reports.data?.reports ?? [];
   const { current, earlier } = groupHomeReports(visibleReports, basisDay);
   const daily = current.find(report => report.kind === "daily");
-  const dailyStatus = daily ? homeReportStatus(daily) : reportMessage ?? (!basisDay ? basisMessage
-    : reports.data?.daily_missing === true ? "보고서 작성 전" : "조회 가능한 일일 보고서가 없습니다.");
+  const dailyStatus = daily ? homeReportStatus(daily) : reportMessage
+    ?? (reports.data?.daily_missing !== true ? "조회 가능한 일일 보고서가 없습니다."
+      : collectionState === "complete" ? "보고서 작성 전" : `수집 결과 · ${collectionStatus.label}`);
   const tasks = visibleReports
     .filter(report => report.my_task === "approve" || report.my_task === "revise")
     .sort((a, b) => Number(b.my_task === "approve") - Number(a.my_task === "approve"));
@@ -171,7 +173,7 @@ export function HomeView() {
         </section>
       ) : null}
 
-      <dl aria-label="오늘 현황" className="mb-4 grid divide-y divide-(--wn-line) wn-card-surface border border-(--wn-line) bg-white lg:grid-cols-3 lg:divide-x lg:divide-y-0">
+      <dl aria-label="운영 현황" className="mb-4 grid divide-y divide-(--wn-line) wn-card-surface border border-(--wn-line) bg-white lg:grid-cols-3 lg:divide-x lg:divide-y-0">
         <div className={summaryItem}>
           <dt className={summaryLabel}>보고서 데이터 수집 현황</dt>
           <dd>
@@ -184,23 +186,23 @@ export function HomeView() {
           <dd className="mt-1.5 text-xs text-(--wn-muted)">
             <span className="inline-block whitespace-nowrap">
               <strong className="text-(--wn-ink)">조회 대상</strong>{" "}
-              {collection.data?.target_date ? `${collection.data.target_date} 00:00~23:59` : collection.isError ? "확인 실패" : "확인 중"}
-            </span>{" · "}
-            <span className="inline-block whitespace-nowrap">매일 오전 8:30 조회 (KST)</span>
+              {basisDay ? `${basisDay} 00:00~23:59` : collection.isError ? "확인 실패" : "확인 중"}
+            </span>
+            <span className="block">수집 기준 시각 08:30 (KST)</span>
           </dd>
           <dd className="mt-1 text-xs text-(--wn-muted)">
             <details ref={collectionDetails} id="home-collection-details" onToggle={event => setCollectionOpen(event.currentTarget.open)}>
               <summary className="cursor-pointer text-(--wn-navy)">대상별 조회 결과</summary>
               <div className="overflow-x-auto">
-                <table aria-label="대상별 조회 결과" className="mt-1 w-full whitespace-nowrap">
+                <table aria-label="대상별 조회 결과" className="mt-1 w-full break-keep">
                   <thead className="border-b border-(--wn-line) text-left">
-                    <tr><th scope="col" className="py-1 font-normal">대상</th><th scope="col" className="pl-1 font-normal">조회 상태</th><th scope="col" className="pl-1 text-right font-normal">조회 건수</th><th scope="col" className="pl-1 text-right font-normal">마지막 수신 (KST)</th></tr>
+                    <tr><th scope="col" className="py-1 font-normal">대상</th><th scope="col" className="pl-1 font-normal">상태</th><th scope="col" className="pl-1 text-right font-normal">건수</th><th scope="col" className="pl-1 text-right font-normal">마지막 수신 (KST)</th></tr>
                   </thead>
                   <tbody className="divide-y divide-(--wn-line)">
                     {collectionRows.map(({ key, name, status, result }) => (
                       <tr key={key}>
                         <th scope="row" className="py-1 text-left font-normal text-(--wn-ink)">{name}</th>
-                        <td className={`pl-1 ${COLLECTION_STATUS[status].tone}`}>{COLLECTION_STATUS[status].label}</td>
+                        <td className={`pl-1 ${COLLECTION_STATUS[status].tone}`}>{status === "unconfigured" ? "미연동" : COLLECTION_STATUS[status].label}</td>
                         <td className="pl-1 text-right tabular-nums">{result?.count == null ? "—" : `${result.count.toLocaleString("ko-KR")}건`}</td>
                         <td className="pl-1 text-right tabular-nums">{result?.last_received_at ? receivedKst.format(new Date(result.last_received_at)) : "—"}</td>
                       </tr>
@@ -218,17 +220,37 @@ export function HomeView() {
         </div>
 
         <div className={summaryItem}>
-          <dt className={summaryLabel}>진행 중인 사건</dt>
-          {incidentData ? (
-            <>
-              <dd>
-                <button type="button" aria-expanded={casesOpen} aria-controls="home-incident-list" aria-label={"진행 중인 사건 " + openIncidents.length + "건"}
-                  onClick={() => setCasesOpen(open => !open)} className={"font-semibold tabular-nums " + textLink}>
-                  {openIncidents.length}건 <span aria-hidden>{casesOpen ? "▴" : "▾"}</span>
-                </button>
-              </dd>
-              <dd className="mt-1 text-xs text-(--wn-muted)">기준일 완료 {completedIncidents.length}건</dd>
-            </>
+          <dt className={summaryLabel}>사건·장애 현황 · 통합 API</dt>
+          {!canReadIncidents || !basisDay ? (
+            <dd className="text-xs text-(--wn-muted)" role="status">{incidentMessage}</dd>
+          ) : opsData ? (
+            <dd className="space-y-1 text-sm">
+              {opsData.infra_open != null && opsData.infra_resolved != null && (
+                <p>
+                  <Link className={textLink} href={`/watch/operations?day=${basisDay}`}>인프라 장애</Link>
+                  <span className="ml-2 font-semibold tabular-nums">진행 중 {opsData.infra_open}건 · 해소 {opsData.infra_resolved}건</span>
+                  <span className="block text-xs text-(--wn-muted)">기준일에 시작한 경보{opsData.at_limit ? " · 최대 200건까지 집계" : ""}</span>
+                </p>
+              )}
+              {"security_new" in opsData && <p>
+                {opsData.security_new == null ? "보안 요약 미등록" : <>
+                  <span className="font-semibold tabular-nums">보안 신규 {opsData.security_new}건</span>
+                  <span className="ml-2 text-xs text-(--wn-muted)">전날 09시 ~ 기준일 09시</span>
+                </>}
+              </p>}
+            </dd>
+          ) : opsIncidents.isError ? (
+            <dd role="alert" className="text-xs text-(--wn-muted)">{opsError(opsIncidents.error)}{" "}
+              <button type="button" className={textLink} onClick={() => void opsIncidents.refetch()}>다시 조회</button>
+            </dd>
+          ) : <dd role="status" className="text-xs text-(--wn-muted)">사건·장애 조회 중</dd>}
+          {serviceDay && canReadIncidents && (incidentData ? (
+            <dd className="mt-2 border-t border-(--wn-line) pt-1 text-xs">
+              <button type="button" aria-expanded={casesOpen} aria-controls="home-incident-list"
+                onClick={() => setCasesOpen(open => !open)} className={"tabular-nums " + textLink}>
+                와치냥 등록 사건 · 진행 중 {openIncidents.length}건 · 기준일 완료 {completedIncidents.length}건 <span aria-hidden>{casesOpen ? "▴" : "▾"}</span>
+              </button>
+            </dd>
           ) : (
             <dd className="flex flex-wrap items-center gap-2 text-xs text-(--wn-muted)">
               <span role="status">{incidentMessage}</span>
@@ -236,7 +258,7 @@ export function HomeView() {
                 <button type="button" className={outlineButton} onClick={() => { void incidents.refetch(); }}>다시 불러오기</button>
               ) : null}
             </dd>
-          )}
+          ))}
         </div>
 
         <div className={summaryItem}>
@@ -272,7 +294,8 @@ export function HomeView() {
 
       <HomeReportProgress current={current} earlier={earlier} basisDay={basisDay} notice={reportMessage ? (
         <div className="flex flex-wrap items-center gap-2 py-2 text-sm text-(--wn-muted)">
-          <p role="status">{reportMessage}</p>
+          <p role="status">{collectionState === "unconfigured"
+            ? "현재 시연 데이터 설정에서는 운영 보고서와 결재 내역을 조회할 수 없습니다." : reportMessage}</p>
           {reportNotice}
         </div>
       ) : null} />
@@ -281,8 +304,8 @@ export function HomeView() {
         <section aria-labelledby="home-metrics-title" className={summaryItem}>
           <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
             <h2 id="home-metrics-title" className="text-base font-semibold">운영 지표</h2>
-            {metricsDay && <span className="text-xs text-(--wn-muted)">
-              {metricsDay} (KST) · 통합 API{metricsData?.source === "ops_daily" ? " 저장본" : ""}
+            {basisDay && <span className="text-xs text-(--wn-muted)">
+              {basisDay} (KST) · 통합 API{metricsData?.source === "ops_daily" ? " 저장본" : ""}
             </span>}
           </div>
           {metricsData ? (
@@ -318,7 +341,7 @@ export function HomeView() {
             </div>
           ) : collection.isError ? (
             <p role="alert" className="text-sm text-(--wn-muted)">운영 지표 기준일을 확인하지 못했습니다.</p>
-          ) : <p role="status" className="text-sm text-(--wn-muted)">{metricsDay ? "운영 지표 조회 중" : "운영 지표 기준일 확인 중"}</p>}
+          ) : <p role="status" className="text-sm text-(--wn-muted)">{basisDay ? "운영 지표 조회 중" : "운영 지표 기준일 확인 중"}</p>}
         </section>
         <section aria-labelledby="home-tasks-title" className={summaryItem}>
           <div className="mb-2 flex items-baseline justify-between gap-2">
