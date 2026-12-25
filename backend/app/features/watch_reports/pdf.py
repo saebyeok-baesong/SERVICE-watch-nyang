@@ -1,4 +1,4 @@
-"""Render only the saved approval package, without reading live logs or remote assets."""
+"""Render approved text and citations with separately labeled, masked reference details."""
 
 import re
 from html import escape
@@ -14,11 +14,14 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (
     HRFlowable,
+    KeepTogether,
     PageBreak,
     Paragraph,
     SimpleDocTemplate,
     Spacer,
 )
+
+from app.features.watch_reports.sanitization import safe_text
 
 _FONTS = Path(__file__).parent / "fonts"
 _NORMAL = "WNNanum"
@@ -44,6 +47,75 @@ _BODY = _style("body", 10.5, 17, spaceAfter=4)
 _NOTE = _style("note", 9, 14, color=_MUTED, spaceAfter=5)
 _REF = _style("reference", 9, 12, color=_MUTED, spaceBefore=6, spaceAfter=1, keepWithNext=True)
 _EXCERPT = _style("excerpt", 10, 14)
+_DETAIL = _style("detail", 9, 14, leftIndent=12, spaceBefore=2)
+_DETAIL_TITLE = _style("detail-title", 9, 14, color=_NAVY, bold=True, leftIndent=12, spaceBefore=5, keepWithNext=True)
+_AREAS = {"security": "보안", "infrastructure": "인프라", "application": "서비스", "audit": "감사"}
+_STATES = {
+    "investigating": "조사 중", "mitigating": "조치 중", "resolved": "복구 완료", "closed": "종결", "unknown": "확인 필요",
+}
+_METRICS = {
+    "event_count": "이벤트 수", "request_count": "전체 요청", "http_5xx_count": "5xx 오류",
+    "http_5xx_rate": "5xx 오류율", "login_failure_count": "로그인 실패", "login_success_count": "로그인 성공",
+}
+_MISSING = {
+    "unavailable": "근거 제공처에 연결할 수 없어 저장된 요약만 표시합니다.",
+    "not_found": "연결된 원본을 찾을 수 없어 저장된 요약만 표시합니다.",
+    "not_supported": "이 제공처의 상세 조회는 아직 연결되지 않았습니다.",
+}
+
+
+def _kst(value):
+    return value.astimezone(_KST).strftime("%Y-%m-%d %H:%M KST") if value else None
+
+
+def _detail_fields(kind, detail):
+    # Only fields displayed in the report's evidence panel may appear in the PDF.
+    if kind == "incident":
+        domain, status = detail.get("domain"), detail.get("status")
+        return (
+            ("제목", detail.get("title")), ("영역", _AREAS.get(domain, domain)),
+            ("상태", _STATES.get(status, status)), ("등급", detail.get("severity")),
+            ("탐지 시각", _kst(detail.get("detected_at"))), ("영향", detail.get("impact_summary")),
+        )
+    if kind in ("event", "security_event"):
+        category = detail.get("category")
+        return (
+            ("이벤트", detail.get("event_name")), ("영역", _AREAS.get(category, category)),
+            ("발생 시각", _kst(detail.get("timestamp"))), ("수준", detail.get("level")),
+            ("결과", detail.get("outcome")), ("결과 대상", detail.get("outcome_subject")),
+            ("요약", detail.get("summary")),
+        )
+    if kind == "metric_aggregate":
+        name = detail.get("metric_name")
+        value = "확인 불가"
+        if detail.get("status") == "available" and detail.get("value") is not None:
+            value = f'{detail["value"]:,.2f}'.rstrip("0").rstrip(".") + (detail.get("unit") or "")
+        num, den = detail.get("numerator"), detail.get("denominator")
+        return (
+            ("지표", _METRICS.get(name, name)), ("기준 날짜", detail.get("report_date")), ("값", value),
+            ("분자 / 분모", f"{num} / {den}" if num is not None and den is not None else None),
+            ("집계 기준", detail.get("method")),
+        )
+    return ()
+
+
+def _reference(ref, details_at):
+    source = escape(str(ref["source_id"]))
+    if ref["source_revision"] is not None:
+        source += "  /  " + escape(str(ref["source_revision"]))
+    label = escape(ref["ref_label"])
+    yield Paragraph(f'<font color="{_NAVY}"><b>{label}</b></font> &nbsp; · &nbsp; {source}', _REF)
+    yield Paragraph(escape(ref["masked_excerpt"] or "저장된 발췌문 없음"), _EXCERPT)
+    if not details_at:
+        return
+    if not ref.get("detail"):
+        yield Paragraph(_MISSING.get(ref.get("source_status"), "조회 가능한 상세 정보가 없습니다."), _DETAIL)
+        return
+    yield Paragraph(f"근거 상세  ·  {_kst(details_at)} 조회", _DETAIL_TITLE)
+    for field, value in _detail_fields(ref["source_type"], ref["detail"]):
+        if value is not None and value != "":
+            text = escape(safe_text(str(value)))
+            yield Paragraph(f'<font color="{_MUTED}">{field}</font> &nbsp; {text}', _DETAIL)
 
 
 def _markup(value: str) -> str:
@@ -117,21 +189,19 @@ def _build_pdf(report, citations, document_no):
         *_paragraphs(report["body_markdown"]),
     ]
     appendix = (report["appendix_markdown"] or "").strip()
-    if appendix or citations:
-        story.append(PageBreak())
     if appendix:
+        story.append(PageBreak())
         if not re.match(r"^#{1,6}\s+별첨", appendix):
             story.append(Paragraph("별첨", _SECTION))
         story.extend(_paragraphs(appendix))
     if citations:
+        story.append(PageBreak())
         story.append(Paragraph(f"인용 근거  ·  {len(citations)}건", _SECTION))
+        details_at = report.get("details_at")
+        if details_at and any(ref.get("detail") for ref in citations):
+            story.append(Paragraph("근거 상세는 PDF 생성 시점에 조회한 참고 정보로, 승인 당시와 다를 수 있습니다.", _NOTE))
         for ref in sorted(citations, key=_citation_order):
-            source = escape(str(ref["source_id"]))
-            if ref["source_revision"] is not None:
-                source += "  /  " + escape(str(ref["source_revision"]))
-            label = escape(ref["ref_label"])
-            story.append(Paragraph(f'<font color="{_NAVY}"><b>{label}</b></font> &nbsp; · &nbsp; {source}', _REF))
-            story.append(Paragraph(escape(ref["masked_excerpt"] or "저장된 발췌문 없음"), _EXCERPT))
+            story.append(KeepTogether(list(_reference(ref, details_at))))
 
     doc.build(story, onFirstPage=frame, onLaterPages=frame)
     return output.getvalue()

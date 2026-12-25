@@ -1,5 +1,7 @@
-"""Download only the exact approved package, via the authenticated report routes."""
+"""Check the approved package and the scope of its supplementary evidence details."""
 
+from datetime import UTC, date, datetime
+from decimal import Decimal
 from io import BytesIO
 
 import pytest
@@ -10,6 +12,7 @@ from test_report_approval import DIRECT, FINAL, FIRST, _api, _decision, _submit,
 from test_report_management import CONFIRM, DAILY, MENU, _draft, _save
 
 from app.features.watch_reports import router
+from app.features.watch_reports.pdf import render_approved_pdf
 
 LIST = MENU + "/approved"
 
@@ -32,10 +35,12 @@ def _download(client, user, number, revision):
     assert response.headers["x-content-type-options"] == "nosniff"
     doc = PdfReader(BytesIO(response.content))
     assert doc.metadata.subject == name
-    assert len(doc.pages) >= 2
+    assert len(doc.pages) >= 3
     pages = [p.extract_text() for p in doc.pages]
     assert all(name in p and "결재 완료" in p for p in pages)
-    assert "인용 근거" not in pages[0] and "별첨" in pages[1]
+    assert "별첨" in pages[1]
+    assert all("인용 근거" not in page for page in pages[:-1])
+    assert "인용 근거" in pages[-1]
     assert "저장된 발췌문" in pages[-1] and "근거-1" in pages[-1]
     return pages
 
@@ -65,6 +70,7 @@ def test_daily_pdf_direct_approval_and_admin_list_only(db, production, make_user
         pages = _download(production, user, DAILY, 1)
         assert "일일 종합 보고서" in pages[0] and "정상 응답 확인" in pages[0]
         assert "event-19" in pages[-1]
+        assert "연결된 원본을 찾을 수 없어" in pages[-1]
     assert production.get(path, headers=admin).status_code == 403
     assert production.get(path, headers=writer).json()["report"]["can_download"]
     assert _listing(production, unrelated) == []
@@ -77,6 +83,35 @@ def test_daily_pdf_direct_approval_and_admin_list_only(db, production, make_user
         WHERE event_name='report.approved_pdf_download' GROUP BY outcome
     """)).all()
     assert dict(results) == {"success": 3, "failure": 2}
+
+
+def test_pdf_preview_checks_revision_permissions_and_records_separate_audit(db, production, make_user, login):
+    _approve_daily(db, production, make_user, login)
+    make_user("pdfadmin", admin=True)
+    admin = login("pdfadmin")
+    other = _account(db, make_user, login, "outside")
+    url = f"{MENU}/{DAILY}/pdf?preview=true"
+    assert production.get(url).status_code == 401
+    assert production.get(url, headers=other).status_code == 403
+    assert production.get(url + "&revision_no=0", headers=admin).status_code == 409
+    response = production.get(url + "&revision_no=1", headers=admin)
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/pdf"
+    assert response.headers["content-disposition"] == f'inline; filename="{DAILY}-001.pdf"'
+    assert "no-store" in response.headers["cache-control"]
+    assert response.headers["x-content-type-options"] == "nosniff"
+    preview = PdfReader(BytesIO(response.content))
+    assert [page.extract_text() for page in preview.pages] == _download(production, admin, DAILY, 1)
+    results = db.execute(text("""
+        SELECT event_name, outcome, count(*) FROM audit.sec_audit_log
+        WHERE event_name IN ('report.approved_pdf_preview', 'report.approved_pdf_download')
+        GROUP BY event_name, outcome
+    """)).all()
+    assert {(name, outcome): count for name, outcome, count in results} == {
+        ("report.approved_pdf_preview", "success"): 1,
+        ("report.approved_pdf_preview", "failure"): 2,
+        ("report.approved_pdf_download", "success"): 1,
+    }
 
 
 @pytest.mark.parametrize("prefix", ["INF", "SEC"])
@@ -123,6 +158,53 @@ def test_resubmission_only_final_approval_line_can_download(db, production, make
         assert "복구 근거 확인" in pages[0] and number in pages[0]
         assert not any(t in "".join(pages) for t in ("최초 분석", "이전 판 반려 의견", "승인자 의견"))
         assert str(events[-1]) in pages[-1]
+        assert "근거 상세" in pages[-1] and "sample.check" in pages[-1]
+        assert "192.0.2.2" not in pages[-1] and "not-for-display" not in pages[-1]
+        assert all(str(unrelated) not in pages[-1] for unrelated in events[:-1])
+
+
+@pytest.mark.parametrize("body_lines, appendix_lines", [(1, 0), (80, 0), (1, 1), (80, 80)])
+def test_citations_start_on_next_page_after_body_or_appendix(body_lines, appendix_lines):
+    report = {
+        "title": "점검", "kind": "daily", "report_date": date(2026, 12, 17),
+        "approved_at": datetime(2026, 12, 17, 3, tzinfo=UTC),
+        "body_markdown": "본문 확인 [근거-1]\n" * body_lines + "본문 끝",
+        "appendix_markdown": "추가 기록\n" * appendix_lines + "별첨 끝" if appendix_lines else None,
+    }
+    refs = [{"ref_label": "근거-1", "source_id": "example-1", "source_revision": None,
+             "masked_excerpt": "저장 요약"}]
+    pdf = render_approved_pdf(report, refs, "RPT-D-20261217-001")
+    pages = [page.extract_text() for page in PdfReader(BytesIO(pdf)).pages]
+    assert ("별첨 끝" if appendix_lines else "본문 끝") in pages[-2]
+    assert all("인용 근거" not in page for page in pages[:-1])
+    assert "인용 근거" in pages[-1] and "저장 요약" in pages[-1]
+
+
+def test_pdf_expands_all_citations_and_only_shows_display_fields():
+    now = datetime(2026, 12, 17, 3, tzinfo=UTC)
+    report = {
+        "title": "점검", "kind": "daily", "report_date": date(2026, 12, 17),
+        "approved_at": now, "details_at": now, "body_markdown": "요약 [근거-1] [근거-2] [근거-3]",
+        "appendix_markdown": None,
+    }
+    examples = [
+        ("incident", {"title": "조회 장애", "status": "resolved", "detected_at": now, "impact_summary": "영향 확인"}),
+        ("metric_aggregate", {"metric_name": "http_5xx_rate", "value": Decimal("1.25"), "unit": "%",
+                              "numerator": 1, "denominator": 80, "method": "시간별 집계", "status": "available"}),
+        ("security_event", {"event_name": "sample.check", "category": "security", "timestamp": now, "level": "INFO"}),
+    ]
+    refs = [
+        {"ref_label": f"근거-{i}", "source_type": kind, "detail": {**detail, "raw": "never-export"},
+         "source_id": f"example-{i}", "source_revision": None, "masked_excerpt": f"저장 요약 {i}"}
+        for i, (kind, detail) in enumerate(examples, 1)
+    ]
+    pdf = render_approved_pdf(report, refs, "RPT-D-20261217-001")
+    pages = "".join(p.extract_text() for p in PdfReader(BytesIO(pdf)).pages[1:])
+    assert pages.count("KST 조회") == 3
+    for item in ("조회 장애", "복구 완료", "영향 확인", "5xx 오류율", "1.25%", "1 / 80", "시간별 집계",
+                 "sample.check", "보안", "INFO", "12:00 KST"):
+        assert item in pages
+    assert "never-export" not in pages
 
 
 def test_only_version_author_not_an_unrelated_submitter(db, production, make_user, login):

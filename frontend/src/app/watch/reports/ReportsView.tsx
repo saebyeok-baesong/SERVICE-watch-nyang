@@ -13,7 +13,7 @@ import { docNo, kst } from "../_data";
 import { homeReportHref, homeReportStatus, type HomeReport } from "../HomeReports";
 import type { LogArea } from "../logs/paths";
 import { reportDisplayTitle } from "../reportTitle";
-import { ReportPdfButton } from "./ReportPdfButton";
+import { ApprovedReports } from "./ApprovedReports";
 
 const TABS = [
   { kind: "daily", label: "일일 종합" },
@@ -25,10 +25,6 @@ const INCIDENT_PREFIX = { infrastructure: /^RPT-I-(?:INF|INC)-/, security: /^RPT
 type ReportRow = Omit<HomeReport, "my_task"> & {
   created_at: string;
   author_name: string | null;
-};
-type ApprovedReport = Pick<HomeReport, "report_no" | "revision_no" | "title"> & {
-  can_read: boolean;
-  can_download: boolean;
 };
 
 export function ReportsView() {
@@ -44,39 +40,13 @@ export function ReportsView() {
     queryFn: ({ signal }) => readReport("/reports", { signal }),
     retry: false,
   });
-  const approved = useQuery<{ reports: ApprovedReport[] }>({
-    queryKey: ["watch", "approved-reports", access.scope],
-    enabled: canRead,
-    gcTime: 0,
-    queryFn: ({ signal }) => readReport("/reports/approved", { signal }),
-    retry: false,
-  });
   const reports = canRead && list.isSuccess ? list.data.reports : undefined;
   const rows = reports?.filter(report => report.kind === tab && (
     tab === "daily" || area === "all" || INCIDENT_PREFIX[area].test(report.report_no)
   )) ?? [];
   return (
     <div className="mx-auto max-w-[1250px]">
-      {canRead ? (
-        <Card className="mb-4">
-          <h2 className="mb-2 font-semibold">최종 승인본</h2>
-          {approved.isPending ? <p role="status" className="text-sm text-(--wn-muted)">승인본을 조회하고 있습니다.</p> : null}
-          {approved.isError ? <p role="alert" className="text-sm text-(--wn-danger)">승인본 목록을 불러오지 못했습니다.</p> : null}
-          {approved.isSuccess && approved.data.reports.length === 0 ? <p className="text-sm text-(--wn-muted)">확인할 수 있는 최종 승인본이 없습니다.</p> : null}
-          <ul className="divide-y divide-(--wn-line)">
-            {approved.isSuccess && approved.data.reports.map(report => <li key={report.report_no} className="flex flex-wrap gap-x-3 gap-y-1 py-2 text-sm">
-              <div className="min-w-0 flex-1 basis-64">
-                {report.can_read
-                  ? <Link href={homeReportHref(report)}
-                    className="font-medium text-(--wn-navy) underline underline-offset-2">{reportDisplayTitle(report)}</Link>
-                  : <span className="font-medium text-(--wn-ink)">{reportDisplayTitle(report)}</span>}
-                <p className="mt-0.5 font-mono text-xs text-(--wn-muted)">{docNo(report.report_no, report.revision_no)}</p>
-              </div>
-              <ReportPdfButton report={report} />
-            </li>)}
-          </ul>
-        </Card>
-      ) : null}
+      {canRead ? <ApprovedReports /> : null}
       <div role="tablist" aria-label="보고서 종류" className="mb-3 flex gap-1">
         {TABS.map(({ kind, label }) => (
           <button

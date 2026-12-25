@@ -1,6 +1,6 @@
 """Authenticated dashboard, logs and report management from the service database."""
 
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Annotated, Never
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -10,12 +10,13 @@ from sqlalchemy.orm import Session
 
 from app.audit.service import record_event
 from app.core.database import get_db
-from app.core.principal import Principal, require_login
+from app.core.principal import ADMIN_ROLE, Principal, require_login
 from app.features.watch_demo import home
 from app.features.watch_demo.log_events import log_dataset
 from app.features.watch_demo.log_roles import authorized_log_area
 from app.features.watch_reports import approval, audit_history, editing, versions
 from app.features.watch_reports.pdf import render_approved_pdf
+from app.features.watch_reports.report_evidence import enrich as enrich_evidence
 from app.features.watch_reports.sanitization import safe_text
 from app.features.watch_reports.snapshot import approval_citations, approval_digest
 
@@ -115,18 +116,22 @@ def approved_report_list(response: Response, db: Database, principal: Login):
 def approved_pdf(
     report_no: str, principal: Login, db: Database,
     revision_no: Annotated[int | None, Query(ge=0, le=999)] = None,
+    preview: bool = False,
 ):
-    """Resolve the final approval independently of the requested revision or client role."""
+    """Preview and download use the same verified approval and PDF permissions."""
     with home.log_read_errors():
-        return _download_pdf(db, principal, report_no, revision_no)
+        return _approved_pdf_response(db, principal, report_no, revision_no, preview=preview)
 
 
-def _download_pdf(db: Session, principal: Principal, report_no: str, revision_no: int | None):
+def _approved_pdf_response(
+    db: Session, principal: Principal, report_no: str, revision_no: int | None, *, preview: bool,
+):
     rows = home.approved_documents(db, user_id=principal.user_id, report_no=report_no)
     row = rows[0] if rows else None
     headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
     audit = {
-        "event_name": "report.approved_pdf_download", "category": "audit", "actor_user_id": principal.user_id,
+        "event_name": "report.approved_pdf_preview" if preview else "report.approved_pdf_download",
+        "category": "audit", "actor_user_id": principal.user_id,
         "resource_type": "report_revision" if row else "report",
         "resource_id": str(row["revision_id"]) if row else report_no,
     }
@@ -142,7 +147,7 @@ def _download_pdf(db: Session, principal: Principal, report_no: str, revision_no
     if revision_no is not None and revision_no != row["revision_no"]:
         deny(409, "REPORT_PDF_VERSION_CHANGED", "최종 승인된 판을 다시 확인해 주세요.")
 
-    # Export the saved package only. Live log enrichment can change after approval.
+    # Verify the original package before looking up any supplementary details.
     content = db.execute(text("""
         SELECT v.title, v.body_markdown, v.appendix_markdown, a.content_digest
         FROM wn_report_revision v JOIN wn_approval_request a ON a.revision_id=v.id
@@ -155,12 +160,20 @@ def _download_pdf(db: Session, principal: Principal, report_no: str, revision_no
 
     document_no = f"{row['report_no']}-{row['revision_no']:03d}"
     try:
-        pdf = render_approved_pdf({**row, **content}, citations, document_no)
+        report = {**row, **content}
+        references = [dict(ref) for ref in citations]
+        # PDF-only access does not grant log access. Administrators already have all log areas.
+        if references and (row["can_read"] or ADMIN_ROLE in principal.roles):
+            incident = report_no.removeprefix("RPT-I-") if row["kind"] == "incident" else None
+            enrich_evidence(references, db=db, incident_id=incident, report_date=row["report_date"], final=False)
+            report["details_at"] = datetime.now(UTC)
+        pdf = render_approved_pdf(report, references, document_no)
     except Exception:  # noqa: BLE001
         # Rendering exceptions can contain document text. Never return it or log it.
         deny(500, "REPORT_PDF_RENDER_FAILED", "PDF를 만들 수 없습니다.")
     record_event(db, **audit)
-    headers["Content-Disposition"] = f'attachment; filename="{document_no}.pdf"'
+    disposition = "inline" if preview else "attachment"
+    headers["Content-Disposition"] = f'{disposition}; filename="{document_no}.pdf"'
     return Response(content=pdf, media_type="application/pdf", headers=headers)
 
 
