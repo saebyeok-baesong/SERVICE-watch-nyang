@@ -25,7 +25,9 @@ ERRORS = {
     404: ("OPS_NOT_FOUND", "요청한 통합 API 기록이 없습니다.", 404),
     422: ("OPS_INVALID_QUERY", "통합 API 조회 기간이나 조건을 확인해 주세요.", 422),
     429: ("OPS_RATE_LIMIT", "통합 API 조회 한도에 도달했습니다. 잠시 후 다시 시도해 주세요.", 503),
+    502: ("OPS_UNAVAILABLE", "통합 API를 지금 조회할 수 없습니다.", 502),
     503: ("OPS_UNAVAILABLE", "통합 API를 지금 조회할 수 없습니다.", 503),
+    504: ("OPS_TIMEOUT", "통합 API 응답 대기 시간이 초과됐습니다.", 504),
 }
 
 
@@ -72,6 +74,9 @@ class OpsClient:
                     timeout=httpx.Timeout(6, read=read_timeout), follow_redirects=False,
                     headers={"Authorization": f"Bearer {token}"}, trust_env=False,
                 )
+            except httpx.TimeoutException:
+                code, message, status = ERRORS[504]
+                raise AppError(code, message, status_code=status) from None
             except httpx.HTTPError:
                 raise AppError("OPS_NETWORK", "통합 API에 연결할 수 없습니다.", status_code=503) from None
             if response.status_code != 200:

@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { isAxiosError } from "axios";
 
 import { readReport, useWatchReadAccess } from "./_components/readAccess";
+import { homeOpsRetry } from "./homeOpsRetry";
 import type { CollectionStatus, DashboardMetrics, MetricValue } from "./operatingMetrics";
 
 export type HomeCollection = {
@@ -65,8 +66,8 @@ export function useHomeOpsIncidents(day: string | null) {
     },
     enabled: day !== null && access.canRead,
     staleTime: 60_000,
-    refetchInterval: 60_000,
-    retry: false,
+    refetchInterval: query => query.state.error ? false : 60_000,
+    ...homeOpsRetry,
   });
 }
 
@@ -80,7 +81,7 @@ type HomeMetric = {
 
 export type HomeMetricComparison = { metrics: HomeMetric[]; previous_metrics: HomeMetric[] };
 
-export function useHomeOpsMetrics(day: string | null) {
+export function useHomeOpsMetrics(day: string | null, enabled = true) {
   const access = useWatchReadAccess();
   return useQuery({
     queryKey: ["watch", "home3", "ops-metrics", access.scope, day],
@@ -89,11 +90,11 @@ export function useHomeOpsMetrics(day: string | null) {
       if (data.report_date !== day) throw new Error("운영 지표 조회 날짜가 다릅니다.");
       return data;
     },
-    enabled: day !== null && access.canRead,
+    enabled: enabled && day !== null && access.canRead,
     staleTime: 5 * 60_000,
     // Once the daily worker has saved its snapshot, the total is fixed for this date.
     refetchInterval: query => query.state.data?.source === "ops_api" && !query.state.error ? 5 * 60_000 : false,
-    retry: false,
+    ...homeOpsRetry,
   });
 }
 
