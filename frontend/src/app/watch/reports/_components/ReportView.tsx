@@ -9,6 +9,7 @@ import { useSearchParams } from "next/navigation";
 import { useAuthDialog } from "@/meerkit";
 import { readReport, useWatchReadAccess } from "../../_components/readAccess";
 import { reportDisplayTitle } from "../../reportTitle";
+import { useOpsAccess } from "../../operations/useOps";
 import { ReportPdfButton } from "../ReportPdfButton";
 import { ReportAnalysis, type Workflow, type ReportEvidence } from "./ReportAnalysis";
 import { ReportDocument, type ReportDocumentData, type TimelineLayout } from "./ReportDocument";
@@ -170,6 +171,7 @@ export function ReportView({ reportNo, readOnly = false }: {
 }) {
   const search = useSearchParams();
   const access = useWatchReadAccess();
+  const ops = useOpsAccess();
   const openAuth = useAuthDialog((state) => state.openDialog);
   const report = useQuery<Result>({
     queryKey: ["watch", "report-detail", access.scope, reportNo],
@@ -181,6 +183,10 @@ export function ReportView({ reportNo, readOnly = false }: {
   const errorResponse = axios.isAxiosError(report.error) ? report.error.response : undefined;
   const errorCode = errorResponse?.status;
   const title = report.data?.report;
+  const incident = title?.incident_info;
+  const opsDay = title?.kind === "daily" && (ops.infra || ops.security) ? title.report_date :
+    ops.infra && incident?.domain === "infrastructure" && incident.detected_at
+      ? new Date(Date.parse(incident.detected_at) + 9 * 3600_000).toISOString().slice(0, 10) : null;
   const workflow = readOnly ? null : report.data?.workflow;
   const view = search.get("view");
   const showBaseNumber = workflow && (view === "versions" || view === "approval");
@@ -198,6 +204,10 @@ export function ReportView({ reportNo, readOnly = false }: {
   return <div className="mx-auto max-w-[1250px] pb-10">
     <div className="mb-5 flex max-w-[980px] flex-wrap items-center justify-between gap-2">
       <Link href="/watch/reports" className="inline-flex items-center gap-1.5 text-sm text-(--wn-muted) hover:text-(--wn-navy)"><ArrowLeft className="size-4" />보고서 목록으로 돌아가기</Link>
+      {report.isSuccess && opsDay && <Link className="text-sm text-(--wn-navy) underline underline-offset-4"
+        href={"/watch/operations?day=" + opsDay + (incident ? "&incident=" + encodeURIComponent(incident.incident_id) : "")}>
+        {incident ? "장애 영향과 요청 흐름 보기" : "일일 운영 지표와 트레이스 보기"}
+      </Link>}
       {access.canRead && report.isSuccess && title?.status === "approved" && (readOnly || !view || view === "report")
         ? <ReportPdfButton key={title.report_no} report={title} /> : null}
     </div>

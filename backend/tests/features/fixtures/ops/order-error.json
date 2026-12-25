@@ -1,0 +1,52 @@
+{
+  "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+  "spans": [
+    {
+      "span_id": "00f067aa0ba902b7",
+      "parent_span_id": null,
+      "service": "maemusae-api",
+      "name": "GET /api/orders/{order_id}",
+      "kind": "server",
+      "scope": "opentelemetry.instrumentation.fastapi",
+      "start": "2026-12-21T06:58:12.345Z",
+      "end": "2026-12-21T06:58:13.157Z",
+      "duration_ms": 812.4,
+      "status": "error",
+      "status_message": null,
+      "attrs": {
+        "http.request.method": "GET",
+        "http.route": "/api/orders/{order_id}",
+        "http.response.status_code": 500,
+        "request_id": "9f1c2d7e4b6a4f0e8d3c2b1a09f8e7d6"
+      },
+      "events": [
+        {
+          "name": "exception",
+          "time": "2026-12-21T06:58:13.150Z",
+          "attrs": {
+            "exception.type": "KeyError",
+            "exception.message": "'order'"
+          }
+        }
+      ]
+    },
+    {
+      "span_id": "b7ad6b7169203331",
+      "parent_span_id": "00f067aa0ba902b7",
+      "service": "maemusae-api",
+      "name": "SELECT maemusae",
+      "kind": "client",
+      "scope": "opentelemetry.instrumentation.sqlalchemy",
+      "start": "2026-12-21T06:58:12.360Z",
+      "end": "2026-12-21T06:58:13.120Z",
+      "duration_ms": 760.2,
+      "status": "unset",
+      "status_message": null,
+      "attrs": {
+        "db.system": "postgresql",
+        "db.statement": "SELECT orders.id FROM orders WHERE orders.id = %(id_1)s"
+      },
+      "events": []
+    }
+  ]
+}

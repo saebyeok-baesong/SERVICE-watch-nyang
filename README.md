@@ -1,6 +1,6 @@
 # Watch냥
 
-문서 버전 v1.5 · 최종 수정 2026-12-24
+문서 버전 v1.6 · 최종 수정 2026-12-25
 
 **밤새 지켜보고, 아침에 보고서 한 장으로 말합니다.**
 
@@ -118,7 +118,7 @@ curl -fsS http://localhost:8000/health/ready
 
 ```bash
 (cd backend && uv run ruff check . && uv run pytest)
-(cd frontend && node --experimental-strip-types --test tests/login-return.test.mjs)
+(cd frontend && npm test)
 (cd frontend && npm run lint && npm run build)
 ```
 
@@ -136,15 +136,25 @@ curl -fsS http://localhost:8000/health/ready
 
 `/login`에 직접 접속하거나 복귀 주소가 `/watch`와 그 하위 경로를 벗어나면 로그인 후 종합 현황(`/watch`)을 엽니다.
 
+## 통합 API 조회와 일일 지표
+
+와치냥 백엔드만 [OPS 조회 API](https://github.com/saebyeok-baesong/SERVICE-watch-nyang/issues/5)를 호출합니다. 백엔드 환경 변수 `OPS_API_BASE_URL`은 클러스터에서는 `http://ops-api.watchnyang.svc:8000`, 외부 개발 환경에서는 인프라 팀이 IP를 허용한 경우에만 `https://ops-api.watchnyang.click`을 사용합니다. 인프라 팀이 발급한 fullstack 토큰은 서버의 `OPS_API_FULLSTACK_TOKEN`에만 설정합니다. 미설정 및 조회 실패 시 오류를 표시합니다.
+
+- **운영 지표**에서 최근 1시간과 24시간의 요청 수, 5xx 건수와 비율, 로그인 실패 건수를 확인합니다. 화면을 열어 두면 1분마다 갱신하고 백엔드 프로세스가 같은 조회를 공유합니다. 로그인 실패 건수는 로그인 요청의 401 응답 수입니다. 연속 실패 탐지 이벤트는 별도로 조회합니다.
+- **로그**에서 기존 저장 기록과 통합 API 조회를 구분합니다. 인프라 담당자는 서비스 로그·트레이스·인프라 이벤트와 장애를, 보안 담당자는 보안 이벤트를 볼 수 있습니다. 관리자는 두 영역을 봅니다. 원문에 가까운 항목은 조회 기록 저장이 성공한 후 허용된 필드만 반환합니다.
+- **일일 보고**에 쓸 전날 지표는 마이그레이션 후 별도 워커에서 `uv run python -m app.features.ops.daily --watch`로 매일 00:10 KST에 수집합니다. 외부 스케줄러는 같은 시각에 `--once`를 사용합니다. 전날 00시부터 다음 날 00시 직전까지의 시간별 요약을 `wn_log.daily_http_summary`에 한 번만 저장합니다. 기존 08:30 KST 보고서 워커는 운영 데이터와 통합 API를 사용하는 경우 저장된 지표를 인용하고, 원본 수신 시각을 기준으로 전날 이벤트를 조회합니다. 웹 프로세스가 수집이나 분석을 시작하지 않습니다.
+- 보고서에서 여는 통합 API의 장애·경로별 트레이스는 조회 시점의 참고 자료입니다. 기존 보고서 본문과 승인 기록을 바꾸지 않습니다. [지표](https://github.com/saebyeok-baesong/SPEC-watch-nyang/blob/main/contracts/metrics-summary.md)와 [로그·이벤트](https://github.com/saebyeok-baesong/SPEC-watch-nyang/blob/main/contracts/events-logs-read.md)의 시간은 화면에서 한국 시각으로 표시합니다.
+
 ## 알려진 임시 사항
 
-- **운영 로그 연동** — `POST /api/ops/notifications`에서 서명된 OPS 장애 알림을 받아 `event_id`별로 한 번만 저장합니다. 통합 API를 통한 원본 로그·상세 근거 자동 수집은 아직 연결되지 않았습니다. 현재는 서비스 DB의 `wn_log`에 미리 적재된 로그와 사건 정보(`wn_log.incident`)를 조회합니다.
+- **운영 로그 연동** — `POST /api/ops/notifications`에서 서명된 OPS 장애 알림을 받아 `event_id`별로 한 번만 저장합니다. 기존 사건·보고서 화면은 서비스 DB의 기록을 유지합니다. 클러스터 배포와 내부 주소 통신은 인프라 환경에서 별도 확인합니다.
 - **일일 보고서 실행** — 운영 환경에서는 OpenAI를 설정하고 웹 서버와 별도로 일일 보고서 워커를 실행해야 합니다. 전날 발생한 로그 중 원본 시스템이 다음 날 오전 8시 30분(KST)까지 수신한 기록을 `wn_log`에서 읽습니다.
 - **로컬 데이터** — 로컬 환경에서 `WATCH_LOG_DATASET`의 기본값은 `demo`입니다. 기본 화면(`/watch`)은 DB를 조회하고, 비교용 시안(`/watch/home2`)은 고정 예시 데이터를 사용합니다.
 - **보고서 전달** — 권한이 있는 사용자는 서비스에서 최종 승인본을 열람하고 PDF로 내려받을 수 있습니다. 이메일이나 Discord로 보고서를 발송하는 기능은 아직 제공하지 않습니다.
 
 ## 변경 이력
 
+- 2026-12-25 · v1.6 · 보완 · 이슈 #5의 통합 API 조회 권한과 00:10 지표 저장 및 08:30 보고서 처리 절차를 추가했습니다.
 - 2026-12-24 · v1.5 · 보완 · 인프라 요청 #18에 따라 ARM64 이미지 빌드, ECR 게시 조건과 두 이미지의 digest 확인 절차를 추가했습니다.
 - 2026-12-24 · v1.4 · 보완 · 현재 폴더 구조를 반영하고 실행 방식별 DB 준비, 관리자 로그인, 상태 확인과 테스트 절차를 정리했습니다.
 - 2026-12-24 · v1.3 · 변경 · 두 보고서 목록에서 제목 링크를 유지하고 별도 상세 조회 링크를 작성자 열로 바꿨습니다.

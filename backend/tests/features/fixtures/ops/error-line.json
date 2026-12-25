@@ -1,0 +1,24 @@
+{
+  "service": "maemusae-api",
+  "start": "2026-12-22T04:00:00.000Z",
+  "end": "2026-12-22T05:00:00.000Z",
+  "expired": false,
+  "logs": [
+    {
+      "log_id": "184467",
+      "time": "2026-12-22T04:12:30.120Z",
+      "severity": "ERROR",
+      "logger": "app.error",
+      "container": "api",
+      "body": "처리하지 못한 예외",
+      "request_id": "9f1c2d7e4b6a4f0e8d3c2b1a09f8e7d6",
+      "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+      "span_id": "00f067aa0ba902b7",
+      "attrs": {
+        "exception.type": "KeyError",
+        "exception.message": "'order'"
+      }
+    }
+  ],
+  "next_cursor": null
+}

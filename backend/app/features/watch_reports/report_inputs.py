@@ -73,7 +73,7 @@ _DAILY_EVENTS = text(EVENTS_CTE + f"""
            coalesce(e.fields#>>'{{attributes,http,status_code}}',
                     e.fields#>>'{{attributes,http_status_code}}') AS http_status,
            CASE WHEN e.fields IS NULL THEN 'security_event' ELSE 'event' END AS source_type,
-           CASE WHEN e.fields IS NULL THEN e.raw_case ELSE link.incident_id END AS incident_id,
+           coalesce(link.incident_id, e.raw_case) AS incident_id,
            CASE WHEN e.fields IS NULL THEN 'evidence' ELSE link.link_type END AS role
     FROM events e
     LEFT JOIN LATERAL (

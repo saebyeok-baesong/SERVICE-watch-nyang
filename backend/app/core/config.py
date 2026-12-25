@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import AliasChoices, Field, field_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # backend/.env.example 의 예시 값. 운영에서 이 값 그대로면 시작을 막습니다.
@@ -77,6 +77,8 @@ class Settings(BaseSettings):
 
     # 통합 API(OPS api)가 보내는 장애 알림 수신. 인프라와 같은 값을 씁니다(OPS 의 WEB_NOTIFY_SECRET). 비우면 수신이 꺼집니다(503)
     web_notify_secret: str = ""
+    ops_api_base_url: str = "http://ops-api.watchnyang.svc:8000"
+    ops_api_fullstack_token: SecretStr = SecretStr("")
 
     # 관리자 시드 계정 (uv run python -m app.users.seed). 로컬은 .env, 운영은 seed-admin 워크플로
     seed_admin_user_id: str = "admin"

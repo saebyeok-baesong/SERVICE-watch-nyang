@@ -15,6 +15,7 @@ import "../watch.css";
 
 const NAV = [
   { href: "/watch", label: "종합 현황", match: (p: string) => p === "/watch" || p.startsWith("/watch/incidents/") },
+  { href: "/watch/operations", label: "운영 지표", match: (p: string) => p === "/watch/operations" },
   { href: "/watch/logs", label: "로그", match: (p: string) => p === "/watch/logs" || p.startsWith("/watch/logs/") },
   { href: "/watch/reports", label: "보고서", match: (p: string) => p.startsWith("/watch/reports") },
   { href: "/watch/settings", label: "설정", match: (p: string) => p.startsWith("/watch/settings"), adminOnly: true },
@@ -41,6 +42,7 @@ export function usePublishReportStatus(value: ReportStatus, note?: string, step?
 const HEADER_TITLES: Record<string, { title: string; sub: string }> = {
   "/watch/home2": { title: "홈2", sub: `${REPORT_DATE} (KST) · 대시보드 구성안 시안` },
   "/watch/logs": { title: "로그", sub: "시각은 한국 시간으로 표시" },
+  "/watch/operations": { title: "운영 지표", sub: "매무새 API · 한국 시각 (KST)" },
   "/watch/reports": { title: "보고서", sub: "일일 종합 · 긴급 장애 조치" },
   "/watch/settings": { title: "설정", sub: "관리자만 볼 수 있습니다. 바꾼 내용은 모두 기록에 남습니다" },
 };
@@ -120,7 +122,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const canReadLogs = isAdmin || security || infra;
   const role: Role = isAdmin ? "admin" : security ? "security" : infra ? "infra" : "service";
   const denied = (pathname.startsWith("/watch/settings") && !isAdmin)
-    || ((pathname.startsWith("/watch/logs") || pathname.startsWith("/watch/home")) && !canReadLogs)
+    || ((pathname.startsWith("/watch/logs") || pathname.startsWith("/watch/home") || pathname === "/watch/operations") && !canReadLogs)
     || (pathname.startsWith("/watch/incidents/") && !isAdmin && !(
       (security && pathname.startsWith("/watch/incidents/SEC-"))
       || (infra && /^\/watch\/incidents\/(INC|INF)-/.test(pathname))
@@ -138,7 +140,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           <p className="mt-1 text-xs text-(--wn-peri)">밤새 지켜보고, 아침에 보고서 한 장</p>
         </div>
         <nav aria-label="주 메뉴" className="flex flex-wrap gap-1 px-3 pb-3 md:flex-col md:flex-nowrap md:pb-0">
-          {NAV.filter((n) => n.href === "/watch/logs" ? canReadLogs : !("adminOnly" in n && n.adminOnly) || isAdmin).map((n) => {
+          {NAV.filter((n) => ["/watch/logs", "/watch/operations"].includes(n.href) ? canReadLogs : !("adminOnly" in n && n.adminOnly) || isAdmin).map((n) => {
             const active = n.match(pathname);
             return (
               <Link

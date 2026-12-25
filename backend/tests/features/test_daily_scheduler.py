@@ -3,14 +3,19 @@
 import json
 from contextlib import nullcontext
 from datetime import UTC, date, timedelta
+from pathlib import Path
 from secrets import token_urlsafe
 from types import SimpleNamespace
 from uuid import uuid4
 
+import httpx
 import pytest
+from pydantic import SecretStr
 from sqlalchemy import text
 
 from app.core.config import settings
+from app.features.ops import daily
+from app.features.ops.client import get_client, utc
 from app.features.watch_demo.home import read_home_collection_overview
 from app.features.watch_reports import ai_report, daily_report, daily_scheduler
 from app.features.watch_reports.report_inputs import daily_window
@@ -79,6 +84,66 @@ def add_event(db, row, dataset, *, received=None):
 def response():
     return {"summary": [{"text": "인프라와 보안 기록 확인", "ref_ids": ["L01", "L12"]}],
             "findings": [], "actions": [], "review": []}
+
+
+def test_ops_collection_to_revision_with_metric_evidence(
+    worker, db, production, fake_llm, make_user, login, monkeypatch,
+):
+    make_user("opswriter", admin=True)
+    writer = login("opswriter")
+    monkeypatch.setattr(settings, "ops_api_fullstack_token", SecretStr(token_urlsafe()))
+    data = json.loads((Path(__file__).parent / "fixtures/ops/hours.json").read_text())
+    data.update(start=utc(START), end=utc(END), computed_at=utc(END + timedelta(minutes=10)))
+    data["total"].update(start=utc(START), end=utc(END))
+    data["series"] += [data["series"][0].copy() for _ in range(19)]
+    for hour, bucket in enumerate(data["series"]):
+        bucket.update(start=utc(START+timedelta(hours=hour)), end=utc(START+timedelta(hours=hour+1)))
+
+    def row(category, received):
+        return {"received_at": utc(received), "incident_ids": [], "event": {
+            "event_id": str(uuid4()), "category": category, "environment": "production",
+            "timestamp": utc(START + timedelta(hours=1)), "service": "maemusae-api",
+            "level": "WARN", "event_name": "sample.event", "attributes": {"secret": "never-send"},
+        }}
+
+    infra, security = row("infrastructure", CUTOFF), row("security", CUTOFF - TICK)
+    late = row("security", CUTOFF + TICK)
+    calls = []
+
+    def read(url, *, params, **kwargs):
+        calls.append(url)
+        if url.endswith("/metrics/summary"):
+            return httpx.Response(200, json=data)
+        assert url.endswith("/events") and params["service"] == "maemusae-api"
+        second = params.get("cursor") == "next"
+        return httpx.Response(200, json={
+            "start": utc(START), "end": utc(END), "total": 3, "events": [security, late] if second else [infra],
+            "next_cursor": None if second else "next",
+        })
+
+    monkeypatch.setattr(httpx, "get", read)
+    assert daily.collect(db, END+timedelta(minutes=10), get_client()) == "saved"
+    db.commit()
+    fake_llm.responses.append({"summary": [{"text": "집계와 이벤트 확인", "ref_ids": ["L01", "L02", "M01"]}],
+                               "findings": [], "actions": [], "review": []})
+    assert daily_report.run_daily(worker, CUTOFF) == ("created", NUMBER)
+    assert daily_report.run_daily(worker, CUTOFF) == ("existing", NUMBER)
+    assert len(calls) == 3 and "never-send" not in str(fake_llm.calls)
+    assert db.scalar(text("SELECT event_received_at FROM wn_log.inf_service_event")) == CUTOFF
+    assert db.scalar(text("SELECT count(*) FROM wn_log.sec_event_log")) == 1
+    stored = production.get("/api/watch/logs", headers=writer).json()
+    assert {item["event_id"] for item in stored["items"]} == {
+        infra["event"]["event_id"], security["event"]["event_id"],
+    }
+    res = production.get("/api/watch/reports/" + NUMBER, headers=writer)
+    assert res.status_code == 200
+    evidence = res.json()["evidence"]
+    assert all(item["source_status"] == "available" for item in evidence)
+    assert len([item for item in evidence if item["source_type"] == "metric_aggregate"]) == 4
+    assert {item["source_id"] for item in evidence if item["source_type"] == "event"} == {
+        infra["event"]["event_id"], security["event"]["event_id"],
+    }
+    assert "로그인 실패 9건" in res.json()["report"]["appendix_markdown"]
 
 
 @pytest.mark.parametrize("dataset", ["production", "demo"])

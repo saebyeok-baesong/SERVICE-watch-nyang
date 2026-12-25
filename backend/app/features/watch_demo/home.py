@@ -123,6 +123,18 @@ INFRASTRUCTURE_LOGS = """
     FROM wn_log.inf_telemetry t
     WHERE t.type = 'log' AND t.data->>'category' = 'infrastructure'
       AND t.data->>'environment' = :dataset
+    UNION ALL
+    SELECT 'infrastructure', a.event_id, a.occurred_at, a.service, a.event_name, a.level,
+           ARRAY(SELECT a.incident_id WHERE a.incident_id LIKE 'INF-%'),
+           a.event_received_at, NULL::bigint
+    FROM wn_log.inf_service_event a
+    WHERE a.payload->>'category' = 'infrastructure' AND a.payload->>'environment' = :dataset
+      AND a.payload->>'event_id' = a.event_id::text
+      AND NOT EXISTS (
+          SELECT 1 FROM wn_log.inf_telemetry t
+          WHERE t.type='log' AND t.data->>'category'='infrastructure'
+            AND t.data->>'environment'=:dataset AND t.data->>'event_id'=a.event_id::text
+      )
 """
 
 

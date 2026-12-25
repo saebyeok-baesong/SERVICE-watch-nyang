@@ -33,9 +33,9 @@ EVENTS_CTE = """
            OR (:dataset='demo' AND s.event_id=ANY(CAST(:replay AS uuid[])))
         UNION ALL
         SELECT a.event_id::text, a.occurred_at, a.event_received_at, a.service, a.event_name, a.level,
-               a.payload->>'category', a.payload, NULL, NULL, a.event_id, NULL
+               a.payload->>'category', a.payload, a.incident_id, NULL, a.event_id, NULL
         FROM wn_log.inf_service_event a
-        WHERE a.payload->>'environment'=:dataset AND a.payload->>'category' IN ('application','audit')
+        WHERE a.payload->>'environment'=:dataset AND a.payload->>'category' IN ('application','audit','infrastructure')
           AND a.payload->>'event_id'=a.event_id::text
         UNION ALL
         SELECT t.data->>'event_id', t.time, t.received_at, t.data->>'service',
