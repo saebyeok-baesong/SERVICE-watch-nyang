@@ -17,9 +17,11 @@ from app.core.exceptions import AppError
 from app.features.ops import client, daily, router
 from app.features.ops.client import get_client, utc
 from app.features.ops.models import Metrics
+from app.features.watch_reports import router as dashboard
 from app.features.watch_reports.report_inputs import daily_window
 
 BASE = "/api/watch/ops"
+HOME_METRICS = "/api/watch/dashboard/ops-metrics"
 WINDOW = {"start": "2026-12-22T04:00:00Z", "end": "2026-12-22T05:00:00Z"}
 
 
@@ -216,15 +218,24 @@ def test_incident_and_daily_projections(client, make_user, login, upstream):
     assert client.get(BASE + "/daily/2026-12-21", headers=headers).json()["traces"]["server_spans"] == 1520
 
 
+def _full_day(day):
+    start, end, _ = daily_window(day)
+    data = sample("hours")
+    data["start"] = data["total"]["start"] = utc(start)
+    data["end"] = data["total"]["end"] = utc(end)
+    data["series"] = [
+        dict(data["series"][i] if i < 5 else data["series"][0],
+             start=utc(start + timedelta(hours=i)), end=utc(start + timedelta(hours=i+1)))
+        for i in range(24)
+    ]
+    return data
+
+
 def test_kst_metric_storage_is_idempotent(db, upstream):
     calls, replies = upstream
     day = date(2026, 12, 22)
     start, end, _ = daily_window(day)
-    data = sample("hours")
-    data["end"] = data["total"]["end"] = utc(end)
-    for hour in range(5, 24):
-        data["series"].append(dict(data["series"][0], start=utc(start + timedelta(hours=hour)),
-                                   end=utc(start + timedelta(hours=hour+1))))
+    data = _full_day(day)
     replies["metrics/summary"] = data
     at = (end + timedelta(minutes=10)).astimezone(UTC)
     assert daily.collect(db, at - timedelta(seconds=1), get_client()) == "scheduled"
@@ -235,3 +246,85 @@ def test_kst_metric_storage_is_idempotent(db, upstream):
                                         "start": utc(start), "end": utc(end)})]
     assert daily.stored_metrics(db, day).login_failures == 9
     assert daily.stored_metrics(db, day + timedelta(days=1)) is None
+
+
+@pytest.fixture
+def yesterday(monkeypatch):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            # UTC still has the previous date. KST has crossed midnight into January.
+            return datetime(2026, 12, 31, 15, 3, tzinfo=UTC).astimezone(tz)
+
+    monkeypatch.setattr(dashboard, "datetime", Clock)
+    return date(2026, 12, 31)
+
+
+@pytest.mark.parametrize("dataset", ["demo", "production"])
+def test_home_ops_daily_window_roles_and_no_writes(db, production, make_user, login, upstream, yesterday, dataset, monkeypatch):
+    monkeypatch.setattr(settings, "watch_log_dataset", dataset)
+    calls, replies = upstream
+    make_user("homeadmin", admin=True)
+    make_user("homereader")
+    admin, reader = login("homeadmin"), login("homereader")
+    assert production.get(HOME_METRICS, params={"day": yesterday}).status_code == 401
+    for diff in (1, -2):
+        assert production.get(HOME_METRICS, params={"day": yesterday + timedelta(days=diff)}, headers=admin).status_code == 422
+    assert not calls
+    replies["metrics/summary"] = _full_day(yesterday)
+    res = production.get(HOME_METRICS, params={"day": yesterday}, headers=admin)
+    assert res.status_code == 200 and "no-store" in res.headers["cache-control"]
+    assert res.json() == {
+        "report_date": "2026-12-31", "source": "ops_api", "request_count": 52, "http_5xx_count": 1,
+        "http_5xx_rate": pytest.approx(1.92), "login_failure_count": 9,
+    }
+    public = production.get(HOME_METRICS, params={"day": yesterday, "preview_role": "admin"}, headers=reader)
+    assert public.status_code == 200 and "login_failure_count" not in public.json()
+    assert calls == [("metrics/summary", {"service": "maemusae-api", "start": "2026-12-30T15:00:00Z",
+                                         "end": "2026-12-31T15:00:00Z", "step": 3600})]
+    assert daily.stored_metrics(db, yesterday) is None
+    comparison_day = yesterday - timedelta(days=1)
+    replies["metrics/summary"] = 503
+    fail = production.get(HOME_METRICS, params={"day": comparison_day}, headers=admin)
+    assert fail.status_code == 503 and fail.json()["code"] == "OPS_UNAVAILABLE"
+    assert production.get(HOME_METRICS, params={"day": yesterday}, headers=admin).json() == res.json()
+
+
+def test_home_production_prefers_saved_day_and_never_masks_storage_failure(
+    db, production, make_user, login, upstream, yesterday, monkeypatch,
+):
+    calls, _ = upstream
+    make_user("homeops", admin=True)
+    headers = login("homeops")
+    data = _full_day(yesterday)
+    data["total"].update(requests=0, server_errors=0, error_rate=None)
+    data["routes"] = []
+    for bucket in data["series"]:
+        bucket.update(requests=0, server_errors=0, error_rate=None)
+    db.execute(text("INSERT INTO wn_log.daily_http_summary (report_date, summary) VALUES (:day, CAST(:data AS jsonb))"),
+               {"day": yesterday, "data": json.dumps(data)})
+    db.commit()
+    res = production.get(HOME_METRICS, params={"day": yesterday}, headers=headers)
+    assert res.status_code == 200
+    assert res.json() == {
+        "report_date": str(yesterday), "source": "ops_daily", "request_count": 0, "http_5xx_count": 0,
+        "http_5xx_rate": None, "login_failure_count": 0,
+    }
+
+    def unavailable(*args):
+        raise SQLAlchemyError()
+
+    monkeypatch.setattr(dashboard, "stored_metrics", unavailable)
+    res = production.get(HOME_METRICS, params={"day": yesterday}, headers=headers)
+    assert res.status_code == 503 and res.headers["x-watch-error"] == "DB_UNAVAILABLE"
+    assert not calls
+
+
+@pytest.mark.parametrize("invalid", ["expired", "different_day"])
+def test_home_rejects_expired_or_wrong_window(production, make_user, login, upstream, yesterday, invalid):
+    _, replies = upstream
+    make_user("checkops", admin=True)
+    replies["metrics/summary"] = (dict(_full_day(yesterday), expired=True) if invalid == "expired"
+                                  else _full_day(yesterday - timedelta(days=1)))
+    res = production.get(HOME_METRICS, params={"day": yesterday}, headers=login("checkops"))
+    assert res.status_code == 502 and res.json()["code"] == "OPS_RESPONSE"

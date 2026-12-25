@@ -1,9 +1,10 @@
 """Authenticated dashboard, logs and report management from the service database."""
 
 from datetime import UTC, date, datetime
-from typing import Annotated, Never
+from typing import Annotated, Literal, Never
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -11,9 +12,12 @@ from sqlalchemy.orm import Session
 from app.audit.service import record_event
 from app.core.database import get_db
 from app.core.principal import ADMIN_ROLE, Principal, require_login
+from app.features.ops.client import OpsClient, get_client
+from app.features.ops.daily import daily_metrics, stored_metrics
+from app.features.ops.models import Count
 from app.features.watch_demo import home
 from app.features.watch_demo.log_events import log_dataset
-from app.features.watch_demo.log_roles import authorized_log_area
+from app.features.watch_demo.log_roles import SECURITY_LOG_ROLE, authorized_log_area
 from app.features.watch_reports import approval, audit_history, editing, versions
 from app.features.watch_reports.pdf import render_approved_pdf
 from app.features.watch_reports.report_evidence import enrich as enrich_evidence
@@ -48,6 +52,41 @@ def dashboard(
             db, dataset=log_dataset(), metrics_date=metrics_date, incidents_date=incidents_date,
             incident_area=area, collection_date=collection_date, collection_overview=collection_overview or sections == 0,
         )
+
+
+class DashboardMetrics(BaseModel):
+    report_date: date
+    source: Literal["ops_daily", "ops_api"]
+    request_count: Count | None
+    http_5xx_count: Count | None
+    http_5xx_rate: float | None  # Percentage, as in the daily report.
+    login_failure_count: Count | None = None
+
+
+@router.get("/dashboard/ops-metrics", tags=["watch-dashboard"], response_model_exclude_unset=True)
+def dashboard_ops_metrics(
+    day: date, response: Response, principal: Login, db: Database, client: Annotated[OpsClient, Depends(get_client)],
+) -> DashboardMetrics:
+    """Expose only the dashboard totals for yesterday or its comparison day."""
+    response.headers["Cache-Control"] = "private, no-store"
+    if (datetime.now(home.KST).date() - day).days not in (1, 2):
+        raise HTTPException(422, "한국 시간 기준 어제와 그 전날만 조회할 수 있습니다.")
+
+    with home.log_read_errors():
+        saved = stored_metrics(db, day) if log_dataset() == "production" else None
+        # End this read-only transaction before waiting for OPS or another caller's cache fill.
+        if saved is None:
+            db.rollback()
+    metrics = daily_metrics(day, client, saved=saved)
+    total = metrics.total
+    result = {
+        "report_date": day, "source": "ops_daily" if saved is not None else "ops_api",
+        "request_count": total.requests, "http_5xx_count": total.server_errors,
+        "http_5xx_rate": total.error_rate * 100 if total.error_rate is not None else None,
+    }
+    if ADMIN_ROLE in principal.roles or SECURITY_LOG_ROLE in principal.roles:
+        result["login_failure_count"] = metrics.login_failures
+    return DashboardMetrics.model_validate(result)
 
 
 @router.get("/logs", tags=["watch-logs"])
