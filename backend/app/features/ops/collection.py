@@ -21,8 +21,11 @@ INFRA = text("""
 
 
 def collect_events(db, start, end, cutoff):
+    """Return the eligible event keys only after a complete OPS read, including an empty one."""
     client = get_client()
-    seen = set()
+    cursors = set()
+    event_ids = set()
+    eligible = set()
     cursor = None
     try:
         while True:
@@ -32,10 +35,12 @@ def collect_events(db, start, end, cutoff):
             batch = {SECURITY: [], INFRA: []}
             for row in page.events:
                 event = row.event
-                if event.service != SERVICE or event.environment != "production":
+                if event.service != SERVICE or not start <= event.timestamp < end:
+                    raise RuntimeError("OPS_EVENT_SCOPE")
+                event_ids.add(event.event_id)
+                if event.environment != "production" or row.received_at > cutoff:
                     continue
-                if not start <= event.timestamp < end or row.received_at > cutoff:
-                    continue
+                eligible.add((event.category, str(event.event_id)))
                 security = event.category == "security"
                 prefix = "SEC-" if security else "INF-"
                 number = next((n for n in row.incident_ids if n.startswith(prefix)), None)
@@ -49,9 +54,13 @@ def collect_events(db, start, end, cutoff):
                     db.execute(statement, items)
             cursor = page.next_cursor
             if cursor is None:
-                return
-            if not cursor or cursor in seen:
+                # total counts all matching rows before dataset and receipt-time filtering.
+                # It can change between pages. Never certify a truncated result as zero.
+                if len(event_ids) != page.total:
+                    raise RuntimeError("OPS_EVENT_INCOMPLETE")
+                return eligible
+            if not cursor or cursor in cursors or not page.events:
                 raise RuntimeError("OPS_EVENT_CURSOR")
-            seen.add(cursor)
+            cursors.add(cursor)
     except AppError as error:
         raise RuntimeError(error.code) from None

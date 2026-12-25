@@ -30,9 +30,8 @@ def report_window(now):
     return daily_window(now.date() - timedelta(days=1))
 
 
-def record_collections(db, start, end, now, logs, http=None):
+def record_collections(db, start, end, now, logs, counts, *, ops_complete, http):
     demo = log_dataset() == "demo"
-    counts = Counter(row["category"] for row in logs)
     # Count completed requests with an actual HTTP status, not alert or exception rows.
     statuses = [
         row["http_status"] for row in logs
@@ -58,7 +57,8 @@ def record_collections(db, start, end, now, logs, http=None):
         """), {
             "id": uuid4(), "day": start.date(),
             "category": category, "service": SERVICE, "start": start, "end": end,
-            "status": "complete" if counts[category] else "unknown", "count": counts[category],
+            "status": "complete" if ops_complete or counts[category] else "unknown",
+            "count": counts[category],
             "now": now, "provider": "synthetic" if demo else "service",
             "note": COLLECTION_NOTE if demo else "서비스 일일보고서 로그 조회",
             "last": max((row["received_at"] for row in logs if row["category"] == category), default=None),
@@ -126,6 +126,23 @@ def _finish_lookup(db, day, status):
     """), {"day": day, "status": status})
 
 
+def _report_metrics(db, params, use_ops):
+    # Empty categories have no log UUID to cite. Preserve the actual aggregate UUID instead.
+    return db.execute(text("""
+        SELECT c.category, m.id, m.metric_name, m.value, m.unit, m.numerator, m.denominator
+        FROM wn_log.daily_metric m JOIN wn_log.daily_collection c ON c.id=m.collection_id
+        WHERE c.report_date=:day AND c.service=:service AND m.status='available'
+          AND ((c.provider='synthetic') = (:dataset='demo'))
+          AND (
+            (:use_ops AND c.provider='service' AND c.category='application'
+              AND m.metric_name IN ('request_count','http_5xx_count','http_5xx_rate','login_failure_count'))
+            OR (c.category IN ('security','infrastructure') AND c.status='complete'
+              AND m.metric_name='event_count' AND m.value=0 AND c.record_count=0)
+          )
+        ORDER BY m.metric_name, c.category
+    """), {**params, "use_ops": use_ops}).mappings().all()
+
+
 def _collect_input(db, number, bounds, now):
     start, end, cutoff = bounds
     day = start.date()
@@ -138,29 +155,30 @@ def _collect_input(db, number, bounds, now):
         with db.begin():
             use_ops = params["dataset"] == "production" and bool(settings.ops_api_fullstack_token.get_secret_value())
             http = None
+            collected = None
             if use_ops and claim == "claimed":
                 http = stored_metrics(db, day)
                 if http is None:
                     raise RuntimeError("OPS_DAILY_METRICS_MISSING")
-                collect_events(db, start, end, cutoff)
+                collected = collect_events(db, start, end, cutoff)
             logs = read_logs(db, start, end, cutoff)
-            ready = {"security", "infrastructure"}.issubset(row["category"] for row in logs)
+            # A conflicting stored ID must not silently turn an incoming event into a zero.
+            if collected is not None and not collected.issubset((r["category"], r["event_id"]) for r in logs):
+                raise RuntimeError("OPS_EVENT_NOT_STORED")
+            counts = Counter(row["category"] for row in logs)
             if claim == "claimed":
-                record_collections(db, start, end, now, logs, http)
-                targets = db.execute(HOME_COLLECTIONS, params).mappings().all()
-                ready = ready and all(row["status"] == "complete" for row in targets)
+                record_collections(db, start, end, now, logs, counts, ops_complete=collected is not None, http=http)
+            targets = {row["target"]: row for row in db.execute(HOME_COLLECTIONS, params).mappings()}
+            ready = all(
+                targets[area]["status"] == "complete" and targets[area]["count"] == counts[area]
+                for area in ("security", "infrastructure")
+            )
+            if claim == "claimed":
                 _finish_lookup(db, day, "complete" if ready else "check")
             if not ready:
                 return None
             # Commit aggregates and the exact analysis input together, before calling the model.
-            metrics = db.execute(text("""
-                SELECT m.id, m.metric_name, m.value, m.unit, m.numerator, m.denominator
-                FROM wn_log.daily_metric m JOIN wn_log.daily_collection c ON c.id=m.collection_id
-                WHERE c.report_date=:day AND c.service=:service AND c.category='application'
-                  AND c.provider='service' AND m.status='available'
-                  AND m.metric_name IN ('request_count','http_5xx_count','http_5xx_rate','login_failure_count')
-                ORDER BY m.metric_name
-            """), params).mappings().all() if use_ops else []
+            metrics = _report_metrics(db, params, use_ops)
             return ai_report.save_input(db, daily_ai.capture(number, day, logs, metrics))
     except (SQLAlchemyError, ValueError, RuntimeError):
         if claim == "claimed" and not db.invalidated:

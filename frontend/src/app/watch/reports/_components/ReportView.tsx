@@ -23,7 +23,7 @@ type Result = {
 const STATUS: Record<string, string> = { draft: "초안 작성 중", completed: "작성 완료", approval_pending: "승인 대기", approved: "승인", rejected: "반려", delivered: "전달 완료" };
 const STAGE: Record<string, string> = { initial: "1보", progress: "경과보", final: "최종보" };
 const TYPE: Record<string, string> = { incident: "사건·장애", event: "이벤트", security_event: "보안 이벤트", metric_aggregate: "일일 집계" };
-const METRIC: Record<string, string> = { request_count: "전체 요청", http_5xx_count: "5xx 오류", http_5xx_rate: "5xx 오류율", login_failure_count: "로그인 실패", login_success_count: "로그인 성공" };
+const METRIC: Record<string, string> = { event_count: "이벤트 수", request_count: "전체 요청", http_5xx_count: "5xx 오류", http_5xx_rate: "5xx 오류율", login_failure_count: "로그인 실패", login_success_count: "로그인 성공" };
 const COL: Record<string, string> = { security: "보안", infrastructure: "인프라", application: "서비스", audit: "감사" };
 const STATE: Record<string, string> = { investigating: "조사 중", mitigating: "조치 중", resolved: "복구 완료", closed: "종결", unknown: "확인 필요" };
 

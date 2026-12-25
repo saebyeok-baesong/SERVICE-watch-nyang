@@ -86,11 +86,32 @@ def response():
             "findings": [], "actions": [], "review": []}
 
 
-def test_ops_collection_to_revision_with_metric_evidence(
-    worker, db, production, fake_llm, make_user, login, monkeypatch,
-):
-    make_user("opswriter", admin=True)
-    writer = login("opswriter")
+def login_author(db, make_user, login):
+    user = make_user("reportwriter")
+    db.execute(text("""
+        INSERT INTO user_roles(user_id,role_id) SELECT :uid,id FROM roles WHERE code='WATCH_REPORT_AUTHOR'
+    """), {"uid": user.id})
+    db.commit()
+    return login("reportwriter")
+
+
+def ops_event(category, received=CUTOFF):
+    return {"received_at": utc(received), "incident_ids": [], "event": {
+        "event_id": str(uuid4()), "category": category, "environment": "production",
+        "timestamp": utc(START + timedelta(hours=1)), "service": "maemusae-api",
+        "level": "WARN", "event_name": "sample.event", "attributes": {"secret": "never-send"},
+    }}
+
+
+def ops_page(*events, total=None, cursor=None):
+    return httpx.Response(200, json={
+        "start": utc(START), "end": utc(END), "total": len(events) if total is None else total,
+        "events": events, "next_cursor": cursor,
+    })
+
+
+@pytest.fixture
+def ops_pages(worker, db, monkeypatch):
     monkeypatch.setattr(settings, "ops_api_fullstack_token", SecretStr(token_urlsafe()))
     data = json.loads((Path(__file__).parent / "fixtures/ops/hours.json").read_text())
     data.update(start=utc(START), end=utc(END), computed_at=utc(END + timedelta(minutes=10)))
@@ -99,36 +120,35 @@ def test_ops_collection_to_revision_with_metric_evidence(
     for hour, bucket in enumerate(data["series"]):
         bucket.update(start=utc(START+timedelta(hours=hour)), end=utc(START+timedelta(hours=hour+1)))
 
-    def row(category, received):
-        return {"received_at": utc(received), "incident_ids": [], "event": {
-            "event_id": str(uuid4()), "category": category, "environment": "production",
-            "timestamp": utc(START + timedelta(hours=1)), "service": "maemusae-api",
-            "level": "WARN", "event_name": "sample.event", "attributes": {"secret": "never-send"},
-        }}
-
-    infra, security = row("infrastructure", CUTOFF), row("security", CUTOFF - TICK)
-    late = row("security", CUTOFF + TICK)
-    calls = []
+    pages = []
 
     def read(url, *, params, **kwargs):
-        calls.append(url)
         if url.endswith("/metrics/summary"):
             return httpx.Response(200, json=data)
         assert url.endswith("/events") and params["service"] == "maemusae-api"
-        second = params.get("cursor") == "next"
-        return httpx.Response(200, json={
-            "start": utc(START), "end": utc(END), "total": 3, "events": [security, late] if second else [infra],
-            "next_cursor": None if second else "next",
-        })
+        cursor, result = pages.pop(0)
+        assert params.get("cursor") == cursor
+        return result
 
     monkeypatch.setattr(httpx, "get", read)
     assert daily.collect(db, END+timedelta(minutes=10), get_client()) == "saved"
     db.commit()
+    return pages
+
+
+def test_ops_collection_to_revision_with_metric_evidence(
+    worker, db, production, fake_llm, make_user, login, ops_pages,
+):
+    make_user("opswriter", admin=True)
+    writer = login("opswriter")
+    infra, security = ops_event("infrastructure"), ops_event("security", CUTOFF - TICK)
+    late = ops_event("security", CUTOFF + TICK)
+    ops_pages.extend([(None, ops_page(infra, total=3, cursor="next")), ("next", ops_page(security, late, total=3))])
     fake_llm.responses.append({"summary": [{"text": "집계와 이벤트 확인", "ref_ids": ["L01", "L02", "M01"]}],
                                "findings": [], "actions": [], "review": []})
     assert daily_report.run_daily(worker, CUTOFF) == ("created", NUMBER)
     assert daily_report.run_daily(worker, CUTOFF) == ("existing", NUMBER)
-    assert len(calls) == 3 and "never-send" not in str(fake_llm.calls)
+    assert not ops_pages and "never-send" not in str(fake_llm.calls)
     assert db.scalar(text("SELECT event_received_at FROM wn_log.inf_service_event")) == CUTOFF
     assert db.scalar(text("SELECT count(*) FROM wn_log.sec_event_log")) == 1
     stored = production.get("/api/watch/logs", headers=writer).json()
@@ -146,16 +166,121 @@ def test_ops_collection_to_revision_with_metric_evidence(
     assert "로그인 실패 9건" in res.json()["report"]["appendix_markdown"]
 
 
+@pytest.mark.parametrize("category", ["infrastructure", "security", None, "late"])
+def test_completed_ops_zero_counts_are_cited_in_daily_draft(
+    worker, db, production, fake_llm, make_user, login, ops_pages, category,
+):
+    writer = login_author(db, make_user, login)
+    events = []
+    if category == "late":
+        events.append(ops_event("security", CUTOFF + TICK))
+    elif category:
+        events.append(ops_event(category))
+    ops_pages.append((None, ops_page(*events)))
+    fake_llm.responses.append(dict(response(), summary=[{"text": "전일 이벤트 집계 확인", "ref_ids": ["M01"]}]))
+
+    assert daily_report.run_daily(worker, CUTOFF) == ("created", NUMBER)
+    assert daily_report.run_daily(worker, CUTOFF) == ("existing", NUMBER)
+    assert not ops_pages and len(fake_llm.calls) == 1
+    overview = read_home_collection_overview(db, now=CUTOFF, dataset="production")
+    assert overview["status"] == "complete" and overview["basis_date"] == DAY.isoformat()
+    targets = {row["target"]: row for row in overview["collections"]}
+    path = "/api/watch/reports/" + NUMBER
+    detail = production.get(path, headers=writer).json()
+    assert detail["report"]["revision_no"] == 0 and detail["report"]["status"] == "draft"
+    appendix = detail["report"]["appendix_markdown"]
+    metrics = {item["source_id"]: item for item in detail["evidence"] if item["source_type"] == "metric_aggregate"}
+    zeros = dict(db.execute(text("""
+        SELECT c.category, m.id FROM wn_log.daily_metric m JOIN wn_log.daily_collection c ON m.collection_id=c.id
+        WHERE m.metric_name='event_count' AND m.value=0 AND c.category IN ('security','infrastructure')
+    """)).all())
+    for area, name in (("security", "보안"), ("infrastructure", "인프라")):
+        assert targets[area]["status"] == "complete" and targets[area]["count"] == int(category == area)
+        if category != area:
+            assert targets[area]["last_received_at"] is None
+            assert metrics[str(zeros[area])]["source_status"] == "available"
+            assert f"{name} 이벤트 0건 [근거-" in appendix
+        else:
+            assert area not in zeros
+    if len(zeros) == 2:
+        assert json.loads(fake_llm.calls[0][-1].content)["events"] == []
+        assert len(metrics) == len(detail["evidence"]) and "## 주요 기록" not in appendix
+        analysis = production.get(path + "/analysis", headers=writer)
+        assert analysis.status_code == 200
+        history = analysis.json()
+        assert history["original"]["logs"] == []
+        assert {item["source_id"] for item in history["evidence"]} == set(metrics)
+
+
+@pytest.mark.parametrize(("failure", "code"), [
+    ("unavailable", "OPS_UNAVAILABLE"),
+    ("second_page", "OPS_UNAVAILABLE"),
+    ("truncated", "OPS_EVENT_INCOMPLETE"),
+    ("repeated_cursor", "OPS_EVENT_CURSOR"),
+    ("storage", "OPS_EVENT_NOT_STORED"),
+])
+def test_incomplete_ops_read_is_never_a_successful_zero(worker, db, fake_llm, ops_pages, failure, code):
+    infra = ops_event("infrastructure")
+    if failure == "unavailable":
+        ops_pages.append((None, httpx.Response(503)))
+    elif failure == "truncated":
+        ops_pages.append((None, ops_page(total=1)))
+    elif failure == "storage":
+        # A conflicting demo UUID is preserved, and cannot count as a stored production event.
+        demo = sample_events()[3]
+        add_event(db, demo, "demo")
+        db.commit()
+        security = ops_event("security")
+        security["event"]["event_id"] = str(demo["id"])
+        ops_pages.append((None, ops_page(security)))
+    else:
+        ops_pages.append((None, ops_page(infra, total=2, cursor="next")))
+        second = (httpx.Response(503) if failure == "second_page"
+                  else ops_page(ops_event("security"), total=2, cursor="next"))
+        ops_pages.append(("next", second))
+    with pytest.raises(RuntimeError, match=code):
+        daily_report.run_daily(worker, CUTOFF)
+    assert not ops_pages and not fake_llm.calls
+    overview = read_home_collection_overview(db, now=CUTOFF, dataset="production")
+    assert overview["status"] == "failed" and overview["collections"] == [] and overview["basis_date"] is None
+    assert not db.scalar(text("SELECT count(*) FROM wn_log.daily_collection"))
+    assert not db.scalar(text("SELECT count(*) FROM wn_log.inf_service_event"))
+    assert db.scalar(text("SELECT count(*) FROM wn_log.sec_event_log")) == int(failure == "storage")
+    assert not db.scalar(text("SELECT count(*) FROM wn_reporting.ai_report_input"))
+    assert not db.scalar(text("SELECT count(*) FROM wn_report"))
+
+
+def test_ops_retry_creates_one_draft_only_after_a_complete_empty_read(worker, db, ops_pages, fake_llm):
+    ops_pages.extend([(None, httpx.Response(503)), (None, ops_page())])
+    fake_llm.responses.append(dict(response(), summary=[{"text": "전일 이벤트 집계 확인", "ref_ids": ["M01", "M02"]}]))
+    now = CUTOFF
+
+    def before_retry(seconds):
+        nonlocal now
+        assert now == CUTOFF and seconds == 60 and not fake_llm.calls
+        assert db.scalar(text("SELECT status FROM wn_log.daily_lookup_run")) == "failed"
+        now += timedelta(seconds=seconds)
+
+    assert daily_report.run_scheduler(worker, watch=False, clock=lambda: now, wait=before_retry) == 0
+    assert not ops_pages and len(fake_llm.calls) == 1
+    assert db.scalar(text("SELECT status FROM wn_log.daily_lookup_run")) == "complete"
+    assert db.scalar(text("SELECT count(*) FROM wn_report_revision")) == 1
+
+
+def test_missing_ops_http_summary_cannot_be_treated_as_zero(worker, db, fake_llm, monkeypatch):
+    monkeypatch.setattr(settings, "ops_api_fullstack_token", SecretStr(token_urlsafe()))
+    monkeypatch.setattr(httpx, "get", lambda *a, **kw: pytest.fail("must wait for the 00:10 summary"))
+    with pytest.raises(RuntimeError, match="OPS_DAILY_METRICS_MISSING"):
+        daily_report.run_daily(worker, CUTOFF)
+    assert db.scalar(text("SELECT status FROM wn_log.daily_lookup_run")) == "failed"
+    assert not fake_llm.calls and not db.scalar(text("SELECT count(*) FROM wn_report"))
+
+
 @pytest.mark.parametrize("dataset", ["production", "demo"])
 def test_daily_clock_to_dashboard_and_citations(worker, db, production, fake_llm, make_user, login, monkeypatch, dataset):
     if dataset == "demo":
         monkeypatch.setattr(settings, "watch_log_dataset", "demo")
-    user = make_user("reportwriter")
-    db.execute(text("""
-        INSERT INTO user_roles(user_id,role_id) SELECT :uid,id FROM roles WHERE code='WATCH_REPORT_AUTHOR'
-    """), {"uid": user.id})
-    db.commit()
-    writer = login("reportwriter")
+    writer = login_author(db, make_user, login)
     rows = sample_events()
     rows[0]["at"] = START
     rows[3]["at"] = END - TICK
